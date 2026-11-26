@@ -1,0 +1,238 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#3c7a47" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="description" content="Get Evie! A hilarious mobile web arcade game where Everest the curly gray-and-white Labradoodle tries to splash every mud puddle in the park while Jesse tries to keep his cool." />
+  <title>Get Evie! — Muddy Park Chaos</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@500;600;700&family=Nunito:wght@600;700;800;900&display=swap" rel="stylesheet" />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='30' fill='%23569952' stroke='%232d1f18' stroke-width='4'/%3E%3Cellipse cx='32' cy='46' rx='20' ry='10' fill='%236d4428'/%3E%3Ccircle cx='22' cy='26' r='8' fill='%2343474d'/%3E%3Ccircle cx='42' cy='26' r='8' fill='%2343474d'/%3E%3Ccircle cx='32' cy='30' r='13' fill='%23f7f5f0' stroke='%232d1f18' stroke-width='3'/%3E%3Cellipse cx='32' cy='31' rx='5' ry='3.5' fill='%23222'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- Main Interactive Stage -->
+    <div id="stage-frame" class="stage-frame">
+      <canvas id="game-canvas" aria-label="Get Evie muddy park game canvas"></canvas>
+
+      <!-- In-Game HUD Overlay -->
+      <header id="hud" class="hud hidden" aria-live="polite">
+        <div class="hud-top-row">
+          <!-- Animated Jesse Frustration Portrait -->
+          <div id="jesse-portrait-wrap" class="portrait-card">
+            <canvas id="jesse-portrait-canvas" width="128" height="128" aria-label="Jesse frustration expression"></canvas>
+            <span id="frustration-stage-tag" class="stage-tag">CHILL</span>
+          </div>
+
+          <!-- Meter + Timer + Score -->
+          <div class="hud-center">
+            <div class="hud-meta-row">
+              <div class="timer-pill" id="timer-pill">
+                <span class="timer-icon" aria-hidden="true">⏱</span>
+                <span id="hud-timer">60</span><span class="timer-unit">s</span>
+              </div>
+              <div class="score-pill">
+                <span class="score-label" id="hud-score-label">MESS</span>
+                <span id="hud-score">0</span>
+              </div>
+              <button id="btn-mute" class="icon-btn" type="button" aria-label="Toggle sound" title="Toggle sound">
+                <span id="mute-icon">🔊</span>
+              </button>
+              <button id="btn-pause" class="icon-btn" type="button" aria-label="Pause game" title="Pause">
+                <span>❚❚</span>
+              </button>
+            </div>
+
+            <!-- Frustration / Mess Meter -->
+            <div class="meter-block">
+              <div class="meter-header">
+                <span class="meter-title" id="meter-title">JESSE'S FRUSTRATION</span>
+                <span class="meter-pct" id="hud-frustration-pct">0%</span>
+              </div>
+              <div class="meter-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="frustration-progressbar">
+                <div class="meter-fill" id="frustration-fill"></div>
+                <div class="meter-ticks" aria-hidden="true">
+                  <span></span><span></span><span></span>
+                </div>
+              </div>
+            </div>
+
+            <!-- Compact Evie Mud Indicator -->
+            <div class="sub-status-row">
+              <span class="mud-badge" id="evie-mud-badge">🐾 Evie Mud: <strong id="hud-evie-mud">0%</strong></span>
+              <span class="role-chip" id="hud-role-chip">PLAYING EVIE</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Dynamic Event Banner (Rain, Squirrel, Tennis Ball, Meltdown Warning) -->
+        <div id="event-banner" class="event-banner hidden"></div>
+      </header>
+
+      <!-- Touch Controls Hint (fades out after first move) -->
+      <div id="drag-hint" class="drag-hint hidden" aria-hidden="true">
+        <span class="drag-hint-pill">👆 Drag anywhere to run</span>
+      </div>
+
+      <!-- Bottom-Right Mobile Action Buttons -->
+      <div id="action-controls" class="action-controls hidden">
+        <button id="btn-action-secondary" class="action-btn action-secondary" type="button" aria-label="Secondary move">
+          <svg class="cooldown-ring" viewBox="0 0 80 80" aria-hidden="true">
+            <circle class="ring-bg" cx="40" cy="40" r="35" />
+            <circle class="ring-progress" id="secondary-ring" cx="40" cy="40" r="35" />
+          </svg>
+          <span class="action-emoji" id="secondary-emoji">💦</span>
+          <span class="action-label" id="secondary-label">SHAKE</span>
+          <span class="action-sub" id="secondary-sub">Need mud</span>
+        </button>
+
+        <button id="btn-action-primary" class="action-btn action-primary" type="button" aria-label="Primary move">
+          <svg class="cooldown-ring" viewBox="0 0 80 80" aria-hidden="true">
+            <circle class="ring-bg" cx="40" cy="40" r="35" />
+            <circle class="ring-progress" id="primary-ring" cx="40" cy="40" r="35" />
+          </svg>
+          <span class="action-emoji" id="primary-emoji">⚡</span>
+          <span class="action-label" id="primary-label">ZOOMIE</span>
+        </button>
+      </div>
+
+      <!-- TITLE / ROLE SELECT SCREEN -->
+      <section id="title-screen" class="overlay-screen title-screen" aria-label="Start screen">
+        <div class="title-card">
+          <div class="title-top-bar">
+            <span class="park-stamp">MUDDY PARK EDITION</span>
+            <button id="btn-title-mute" class="icon-btn small" type="button" aria-label="Toggle sound">
+              <span id="title-mute-icon">🔊</span>
+            </button>
+          </div>
+
+          <div class="logo-lockup">
+            <h1 class="game-title">GET EVIE!</h1>
+            <p class="game-subtitle">60 seconds of puddles, zoomies &amp; total dog-dad chaos.</p>
+          </div>
+
+          <!-- Role Picker -->
+          <div class="role-picker" role="group" aria-label="Choose your character">
+            <button id="pick-evie" class="role-card selected" type="button" data-role="evie">
+              <div class="role-preview-box evie-bg">
+                <canvas id="preview-evie" width="140" height="120" aria-hidden="true"></canvas>
+                <span class="best-tag" id="best-evie-tag">Best: —</span>
+              </div>
+              <div class="role-card-body">
+                <h2 class="role-name">EVIE <span class="role-aka">(Everest)</span></h2>
+                <p class="role-goal">Splash puddles &amp; shake mud to drive Jesse to <strong>100% Meltdown!</strong></p>
+                <div class="role-moves">
+                  <span>⚡ Zoomie Dash</span>
+                  <span>💦 Mud Shake</span>
+                </div>
+              </div>
+            </button>
+
+            <button id="pick-jesse" class="role-card" type="button" data-role="jesse">
+              <div class="role-preview-box jesse-bg">
+                <canvas id="preview-jesse" width="140" height="120" aria-hidden="true"></canvas>
+                <span class="best-tag" id="best-jesse-tag">Best: —</span>
+              </div>
+              <div class="role-card-body">
+                <h2 class="role-name">JESSE</h2>
+                <p class="role-goal">Corral &amp; towel-wipe Evie to keep your cool for <strong>60 seconds!</strong></p>
+                <div class="role-moves">
+                  <span>🧺 Towel Lunge</span>
+                  <span>🦴 Treat Toss</span>
+                </div>
+              </div>
+            </button>
+          </div>
+
+          <button id="btn-start-game" class="cta-btn" type="button">
+            PLAY AS EVIE!
+          </button>
+
+          <p class="controls-footnote">
+            📱 Drag thumb anywhere to run · Tap buttons for specials<br />
+            💻 Desktop: WASD / Arrows + Space &amp; Shift
+          </p>
+        </div>
+      </section>
+
+      <!-- PAUSE OVERLAY -->
+      <section id="pause-screen" class="overlay-screen modal-backdrop hidden" aria-label="Paused">
+        <div class="modal-card compact-modal">
+          <h2 class="modal-title">PAUSED</h2>
+          <p class="modal-subtitle">Catch your breath — the mud puddles aren't going anywhere.</p>
+          <div class="modal-actions-col">
+            <button id="btn-resume" class="cta-btn" type="button">RESUME</button>
+            <button id="btn-restart-pause" class="secondary-btn" type="button">RESTART ROUND</button>
+            <button id="btn-menu-pause" class="ghost-btn" type="button">SWITCH CHARACTER</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- END-OF-ROUND RESULT SCREEN -->
+      <section id="result-screen" class="overlay-screen modal-backdrop hidden" aria-label="Round results">
+        <div class="modal-card result-modal">
+          <div class="result-header">
+            <span id="result-kicker" class="result-kicker">TOTAL MELTDOWN!</span>
+            <h2 id="result-title" class="result-title">EVIE WINS!</h2>
+          </div>
+
+          <div class="result-hero">
+            <div class="result-portrait-frame">
+              <canvas id="result-portrait-canvas" width="180" height="180" aria-label="Final Jesse reaction"></canvas>
+            </div>
+            <div class="result-rank-block">
+              <span class="rank-caption">MESS RANK</span>
+              <div id="result-rank" class="rank-title">Legendary Swamp Doodle</div>
+              <p id="result-quote" class="result-quote">"EVIE!! YOU'RE RIDING IN THE TRUNK!!"</p>
+            </div>
+          </div>
+
+          <div class="result-stats-grid">
+            <div class="stat-cell">
+              <span class="stat-val" id="stat-score">0</span>
+              <span class="stat-lbl" id="stat-score-label">Mess Score</span>
+            </div>
+            <div class="stat-cell">
+              <span class="stat-val" id="stat-puddles">0</span>
+              <span class="stat-lbl">Puddles Hit</span>
+            </div>
+            <div class="stat-cell">
+              <span class="stat-val" id="stat-frustration">0%</span>
+              <span class="stat-lbl">Jesse Rage</span>
+            </div>
+            <div class="stat-cell">
+              <span class="stat-val" id="stat-special">0</span>
+              <span class="stat-lbl" id="stat-special-label">Mud Shakes</span>
+            </div>
+          </div>
+
+          <div id="new-record-banner" class="new-record-banner hidden">
+            🏆 NEW PERSONAL BEST!
+          </div>
+
+          <div class="result-actions">
+            <button id="btn-share-score" class="share-btn" type="button">
+              📤 Send Score to Jesse
+            </button>
+            <div class="result-btn-row">
+              <button id="btn-play-again" class="cta-btn" type="button">PLAY AGAIN</button>
+              <button id="btn-switch-role" class="secondary-btn" type="button">PLAY AS JESSE</button>
+            </div>
+            <button id="btn-back-menu" class="ghost-btn" type="button">Main Menu</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Toast Feedback -->
+      <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+    </div>
+  </div>
+
+  <script type="module" src="./src/main.js"></script>
+</body>
+</html>

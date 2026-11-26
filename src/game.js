@@ -1,0 +1,1815 @@
+import {
+  WORLD_W,
+  WORLD_H,
+  PLAY_BOUNDS,
+  createParkLayout,
+  createPuddle,
+  drawParkGround,
+  drawGroundDecals,
+  drawPuddles,
+  drawObstacleBase,
+  drawTreeCanopy,
+  drawPickups,
+  drawRainClouds,
+} from './park.js';
+import { drawEvie, drawJesse } from './characters.js';
+
+const ROUND_DURATION = 60;
+
+const JESSE_QUOTES = {
+  low: [
+    'Evie, stay clean!',
+    'Not the puddles, girl!',
+    'Easy, Everest!',
+    'Please stay dry...',
+  ],
+  mid: [
+    'EVIE!! NO!!',
+    'I JUST BATHED YOU!',
+    'MY FLEECE!!',
+    'STOP SPLASHING!',
+    'NOT THE WHITE PAWS!',
+  ],
+  high: [
+    'NOT THE BIG MUD PIT!!',
+    'YOU\'RE RIDING IN THE TRUNK!',
+    'HOW ARE YOU SO FAST?!',
+    'EVEREST!! COME HERE!!',
+    'MY CAR SEATS ARE DOOMED!',
+  ],
+  wipe: [
+    'Gotcha! Hold still!',
+    'Wipe those paws!',
+    'Almost clean...',
+  ],
+  treat: [
+    'Evie! Look! Treat!',
+    'Biscuit time, girl!',
+  ],
+  shakeHit: [
+    'GAAAH! MY FACE!!',
+    'REALLY, EVIE?!',
+    'IT\'S IN MY CAP!!',
+  ],
+};
+
+const EVIE_QUOTES = {
+  splash: ['SPLASH!', 'WOOF!', 'MUD TIME!', 'HEHE!'],
+  mega: ['MEGA SPLASH!!', 'SWAMP DOODLE!', 'CANNONBALL!'],
+  shake: ['SHAKE SHAKE!', 'MUD SHOWER!'],
+  zoomie: ['ZOOMIES!!', 'NYOOOM!'],
+  squirrel: ['SQUIRREL!!', 'GOTTA GO FAST!'],
+};
+
+function clamp(v, min, max) {
+  return Math.max(min, Math.min(max, v));
+}
+
+function dist(x1, y1, x2, y2) {
+  return Math.hypot(x2 - x1, y2 - y1);
+}
+
+function pickRandom(arr) {
+  return arr[Math.floor(Math.random() * arr.length)];
+}
+
+export function getMessRank(frustrationPct) {
+  if (frustrationPct < 20) return 'Squeaky Clean Doodle';
+  if (frustrationPct < 45) return 'Puddle Paws';
+  if (frustrationPct < 70) return 'Splash Gremlin';
+  if (frustrationPct < 95) return 'Certified Mud Missile';
+  return 'Legendary Swamp Doodle';
+}
+
+export function getFrustrationStage(frustration) {
+  if (frustration >= 0.99) return { index: 4, label: 'MELTDOWN!', css: 'stage-meltdown' };
+  if (frustration >= 0.72) return { index: 3, label: 'BOILING!', css: 'stage-boiling' };
+  if (frustration >= 0.45) return { index: 2, label: 'HEATED', css: 'stage-heated' };
+  if (frustration >= 0.2) return { index: 1, label: 'WORRIED', css: '' };
+  return { index: 0, label: 'CHILL', css: '' };
+}
+
+export class GetEvieGame {
+  constructor(canvas, sfx, callbacks = {}) {
+    this.canvas = canvas;
+    this.ctx = canvas.getContext('2d');
+    this.sfx = sfx;
+    this.callbacks = callbacks;
+
+    this.layout = createParkLayout();
+    this.role = 'evie'; // 'evie' | 'jesse'
+    this.state = 'title'; // 'title' | 'playing' | 'paused' | 'meltdown' | 'ended'
+
+    this.time = 0;
+    this.timeLeft = ROUND_DURATION;
+    this.lastWholeSecond = ROUND_DURATION;
+
+    this.frustration = 0; // 0..100
+    this.peakFrustration = 0;
+    this.score = 0;
+    this.stats = {
+      puddlesHit: 0,
+      giantPitsHit: 0,
+      mudShakes: 0,
+      towelWipes: 0,
+      treatsTossed: 0,
+      jesseSplashes: 0,
+    };
+
+    // Viewport mapping (world 420x740 -> canvas pixels)
+    this.dpr = 1;
+    this.viewW = WORLD_W;
+    this.viewH = WORLD_H;
+    this.scale = 1;
+    this.offsetX = 0;
+    this.offsetY = 0;
+
+    // Camera juice
+    this.shakeAmp = 0;
+    this.hitStop = 0;
+    this.meltdownDelay = 0;
+    this.shockTimer = 0;
+
+    // Entities
+    this.evie = null;
+    this.jesse = null;
+    this.puddles = [];
+    this.nextPuddleId = 1;
+    this.decals = [];
+    this.particles = [];
+    this.floatingTexts = [];
+    this.bubbles = [];
+    this.screenSplats = [];
+    this.clouds = [];
+    this.pickups = [];
+    this.treats = [];
+
+    // Timers for dynamic park events
+    this.cloudSpawnTimer = 9;
+    this.pickupSpawnTimer = 8;
+    this.lastMilestone = 0;
+    this.hasMovedOnce = false;
+
+    // Input state
+    this.joystick = {
+      active: false,
+      pointerId: null,
+      originX: 0,
+      originY: 0,
+      currX: 0,
+      currY: 0,
+      dx: 0,
+      dy: 0,
+    };
+    this.keys = new Set();
+
+    // AI state
+    this.aiTargetPuddleId = null;
+    this.aiRetargetTimer = 0;
+    this.aiTreatCooldown = 9;
+
+    this._resetEntities();
+    this._spawnInitialPuddles();
+    this._bindInputs();
+    this.resize();
+  }
+
+  resize() {
+    const rect = this.canvas.getBoundingClientRect();
+    this.dpr = Math.min(window.devicePixelRatio || 1, 2);
+    this.viewW = Math.max(1, rect.width);
+    this.viewH = Math.max(1, rect.height);
+    this.canvas.width = Math.round(this.viewW * this.dpr);
+    this.canvas.height = Math.round(this.viewH * this.dpr);
+
+    // Uniform scale so entire fenced yard fits cleanly with zero clipping
+    const sx = this.viewW / WORLD_W;
+    const sy = this.viewH / WORLD_H;
+    this.scale = Math.min(sx, sy);
+    this.offsetX = (this.viewW - WORLD_W * this.scale) * 0.5;
+    this.offsetY = (this.viewH - WORLD_H * this.scale) * 0.5;
+  }
+
+  startRound(role) {
+    this.role = role;
+    this.state = 'playing';
+    this.timeLeft = ROUND_DURATION;
+    this.lastWholeSecond = ROUND_DURATION;
+    this.frustration = 0;
+    this.peakFrustration = 0;
+    this.score = 0;
+    this.lastMilestone = 0;
+    this.shockTimer = 0;
+    this.shakeAmp = 0;
+    this.hitStop = 0;
+    this.meltdownDelay = 0;
+    this.hasMovedOnce = false;
+
+    this.stats = {
+      puddlesHit: 0,
+      giantPitsHit: 0,
+      mudShakes: 0,
+      towelWipes: 0,
+      treatsTossed: 0,
+      jesseSplashes: 0,
+    };
+
+    this.decals = [];
+    this.particles = [];
+    this.floatingTexts = [];
+    this.bubbles = [];
+    this.screenSplats = [];
+    this.clouds = [];
+    this.pickups = [];
+    this.treats = [];
+    this.cloudSpawnTimer = 10;
+    this.pickupSpawnTimer = 8.5;
+    this.aiTreatCooldown = 9;
+    this.aiTargetPuddleId = null;
+
+    this.joystick.active = false;
+    this.joystick.dx = 0;
+    this.joystick.dy = 0;
+
+    this._resetEntities();
+    this._spawnInitialPuddles();
+
+    // Opening playful bark & Jesse greeting
+    this.sfx.bark();
+    this._addBubble(
+      'jesse',
+      role === 'evie' ? 'Evie, stay out of the mud!' : 'Alright Evie, keep it clean!',
+      2.3
+    );
+  }
+
+  pause() {
+    if (this.state === 'playing') {
+      this.state = 'paused';
+      this.joystick.active = false;
+      this.joystick.dx = 0;
+      this.joystick.dy = 0;
+    }
+  }
+
+  resume() {
+    if (this.state === 'paused') {
+      this.state = 'playing';
+    }
+  }
+
+  setTitleBackdrop() {
+    this.state = 'title';
+    this.joystick.active = false;
+    this.joystick.dx = 0;
+    this.joystick.dy = 0;
+  }
+
+  _resetEntities() {
+    this.evie = {
+      x: 210,
+      y: 446,
+      vx: 0,
+      vy: 0,
+      facingX: 1,
+      facingY: 0,
+      speed: 0,
+      radius: 17,
+      mudLevel: 0.04,
+      zoomieTimer: 0,
+      zoomieCd: 0,
+      zoomieMaxCd: 2.8,
+      shakeTimer: 0,
+      shakeCd: 0,
+      shakeMaxCd: 4.5,
+      wipedTimer: 0,
+      wipeImmunity: 0,
+      turboTimer: 0,
+      treatDistractTimer: 0,
+      pawTimer: 0,
+    };
+
+    this.jesse = {
+      x: 210,
+      y: 196,
+      vx: 0,
+      vy: 0,
+      facingX: 1,
+      facingY: 1,
+      speed: 0,
+      radius: 18,
+      mudLevel: 0,
+      lungeTimer: 0,
+      lungeCd: 0,
+      lungeMaxCd: 2.1,
+      lungeDirX: 0,
+      lungeDirY: 1,
+      lungeHitDone: false,
+      treatCd: 0,
+      treatMaxCd: 5.8,
+      capPopTimer: 0,
+      stompTimer: 0,
+      boostTimer: 0,
+      bootTimer: 0,
+    };
+  }
+
+  _spawnInitialPuddles() {
+    this.puddles = [];
+    this.nextPuddleId = 1;
+    // Carefully placed opening layout with 1 Giant Mud Pit, 3 Medium, 3 Small
+    const seeds = [
+      { x: 210, y: 356, tier: 'giant' },
+      { x: 96, y: 162, tier: 'medium' },
+      { x: 324, y: 176, tier: 'small' },
+      { x: 92, y: 358, tier: 'medium' },
+      { x: 324, y: 390, tier: 'medium' },
+      { x: 118, y: 580, tier: 'small' },
+      { x: 292, y: 586, tier: 'small' },
+    ];
+    for (const s of seeds) {
+      const p = createPuddle(this.nextPuddleId++, s.x, s.y, s.tier);
+      p.spawnAnim = 1;
+      this.puddles.push(p);
+    }
+  }
+
+  _findClearSpot(minRadius = 34, preferAwayFrom = null) {
+    for (let attempt = 0; attempt < 28; attempt++) {
+      const x = PLAY_BOUNDS.left + 26 + Math.random() * (PLAY_BOUNDS.right - PLAY_BOUNDS.left - 52);
+      const y = PLAY_BOUNDS.top + 26 + Math.random() * (PLAY_BOUNDS.bottom - PLAY_BOUNDS.top - 52);
+
+      let ok = true;
+      for (const obs of this.layout.obstacles) {
+        if (dist(x, y, obs.x, obs.y) < obs.radius + minRadius + 14) {
+          ok = false;
+          break;
+        }
+      }
+      if (!ok) continue;
+
+      for (const p of this.puddles) {
+        if (dist(x, y, p.x, p.y) < p.radius + minRadius + 10) {
+          ok = false;
+          break;
+        }
+      }
+      if (!ok) continue;
+
+      if (preferAwayFrom && dist(x, y, preferAwayFrom.x, preferAwayFrom.y) < 90) continue;
+      return { x, y };
+    }
+    return {
+      x: PLAY_BOUNDS.left + 60 + Math.random() * (PLAY_BOUNDS.right - PLAY_BOUNDS.left - 120),
+      y: PLAY_BOUNDS.top + 80 + Math.random() * (PLAY_BOUNDS.bottom - PLAY_BOUNDS.top - 160),
+    };
+  }
+
+  _bindInputs() {
+    const toLocal = (clientX, clientY) => {
+      const rect = this.canvas.getBoundingClientRect();
+      return { x: clientX - rect.left, y: clientY - rect.top };
+    };
+
+    this.canvas.addEventListener('pointerdown', (e) => {
+      if (this.state !== 'playing') return;
+      this.sfx.unlock();
+      if (this.joystick.active) return;
+      const pt = toLocal(e.clientX, e.clientY);
+      this.joystick.active = true;
+      this.joystick.pointerId = e.pointerId;
+      this.joystick.originX = pt.x;
+      this.joystick.originY = pt.y;
+      this.joystick.currX = pt.x;
+      this.joystick.currY = pt.y;
+      this.joystick.dx = 0;
+      this.joystick.dy = 0;
+      try {
+        this.canvas.setPointerCapture(e.pointerId);
+      } catch {
+        // ignore if unsupported
+      }
+    });
+
+    this.canvas.addEventListener('pointermove', (e) => {
+      if (!this.joystick.active || e.pointerId !== this.joystick.pointerId) return;
+      const pt = toLocal(e.clientX, e.clientY);
+      const maxR = 46;
+      const rx = pt.x - this.joystick.originX;
+      const ry = pt.y - this.joystick.originY;
+      const d = Math.hypot(rx, ry);
+      const clamped = Math.min(d, maxR);
+      const nx = d > 1 ? rx / d : 0;
+      const ny = d > 1 ? ry / d : 0;
+
+      this.joystick.currX = this.joystick.originX + nx * clamped;
+      this.joystick.currY = this.joystick.originY + ny * clamped;
+      if (d > 5) {
+        const mag = clamp(d / maxR, 0, 1);
+        this.joystick.dx = nx * mag;
+        this.joystick.dy = ny * mag;
+        if (!this.hasMovedOnce) {
+          this.hasMovedOnce = true;
+          this.callbacks.onFirstMove?.();
+        }
+      } else {
+        this.joystick.dx = 0;
+        this.joystick.dy = 0;
+      }
+    });
+
+    const releaseStick = (e) => {
+      if (!this.joystick.active || e.pointerId !== this.joystick.pointerId) return;
+      this.joystick.active = false;
+      this.joystick.pointerId = null;
+      this.joystick.dx = 0;
+      this.joystick.dy = 0;
+    };
+
+    this.canvas.addEventListener('pointerup', releaseStick);
+    this.canvas.addEventListener('pointercancel', releaseStick);
+
+    window.addEventListener('keydown', (e) => {
+      if (this.state !== 'playing') return;
+      const code = e.code;
+      if (
+        ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space', 'KeyW', 'KeyA', 'KeyS', 'KeyD'].includes(code)
+      ) {
+        e.preventDefault();
+      }
+      this.sfx.unlock();
+      this.keys.add(code);
+      if (!this.hasMovedOnce && ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'KeyW', 'KeyA', 'KeyS', 'KeyD'].includes(code)) {
+        this.hasMovedOnce = true;
+        this.callbacks.onFirstMove?.();
+      }
+      if (code === 'Space') {
+        this.triggerPrimaryAction();
+      } else if (code === 'ShiftLeft' || code === 'ShiftRight' || code === 'KeyE') {
+        this.triggerSecondaryAction();
+      }
+    });
+
+    window.addEventListener('keyup', (e) => {
+      this.keys.delete(e.code);
+    });
+  }
+
+  /** Primary Action: Evie Zoomie Dash OR Jesse Towel Lunge */
+  triggerPrimaryAction() {
+    if (this.state !== 'playing') return false;
+    this.sfx.unlock();
+    if (this.role === 'evie') {
+      return this._doEvieZoomie();
+    }
+    return this._doJesseLunge();
+  }
+
+  /** Secondary Action: Evie Mud Shake OR Jesse Treat Toss */
+  triggerSecondaryAction() {
+    if (this.state !== 'playing') return false;
+    this.sfx.unlock();
+    if (this.role === 'evie') {
+      return this._doEvieMudShake();
+    }
+    return this._doJesseTreatToss();
+  }
+
+  _doEvieZoomie() {
+    const e = this.evie;
+    if (e.zoomieCd > 0 || e.wipedTimer > 0 || e.shakeTimer > 0) return false;
+    e.zoomieTimer = 0.44;
+    e.zoomieCd = e.zoomieMaxCd;
+    this.sfx.zoomie();
+    this._addBubble('evie', pickRandom(EVIE_QUOTES.zoomie), 1.1);
+    this._spawnBurst(e.x, e.y, '#c8f5ff', 10, 120);
+    return true;
+  }
+
+  _doEvieMudShake() {
+    const e = this.evie;
+    if (e.shakeCd > 0 || e.mudLevel < 0.2 || e.wipedTimer > 0) return false;
+    e.shakeTimer = 0.45;
+    e.shakeCd = e.shakeMaxCd;
+    const mudSpent = Math.min(e.mudLevel, 0.22);
+    e.mudLevel = Math.max(0.06, e.mudLevel - mudSpent * 0.75);
+    this.stats.mudShakes += 1;
+
+    this.sfx.mudShake();
+    this._addBubble('evie', pickRandom(EVIE_QUOTES.shake), 1.3);
+    this._spawnMudParticles(e.x, e.y, 28, 175);
+    this._addScreenSplat(1);
+    this.shakeAmp = Math.max(this.shakeAmp, 6);
+
+    // Check if Jesse got blasted by the Mud Shake!
+    const d = dist(e.x, e.y, this.jesse.x, this.jesse.y);
+    if (d < 122) {
+      this.stats.jesseSplashes += 1;
+      this.jesse.mudLevel = clamp(this.jesse.mudLevel + 0.3, 0, 1);
+      this.jesse.capPopTimer = 0.65;
+      this.jesse.stompTimer = 0.72;
+      this.shockTimer = 0.65;
+      this._addFrustration(13.5 + mudSpent * 16, true);
+      if (this.role === 'evie') {
+        this.score += 260;
+        this._addFloatingText(this.jesse.x, this.jesse.y - 34, '+260 MUD BLAST!', '#ffcb47');
+      }
+      this._addScreenSplat(2);
+      this._addBubble('jesse', pickRandom(JESSE_QUOTES.shakeHit), 2.0);
+      this.sfx.frustration(3);
+      this.shakeAmp = Math.max(this.shakeAmp, 10);
+      this.hitStop = 0.045;
+    } else {
+      // Still creates general muddy mayhem!
+      this._addFrustration(4.5, false);
+      if (this.role === 'evie') {
+        this.score += 75;
+        this._addFloatingText(e.x, e.y - 30, '+75 MUD SPRAY!', '#e6b888');
+      }
+    }
+    return true;
+  }
+
+  _doJesseLunge() {
+    const j = this.jesse;
+    if (j.lungeCd > 0 || j.stompTimer > 0) return false;
+    j.lungeTimer = 0.34;
+    j.lungeCd = j.lungeMaxCd;
+    j.lungeHitDone = false;
+
+    const len = Math.hypot(j.facingX, j.facingY) || 1;
+    j.lungeDirX = j.facingX / len;
+    j.lungeDirY = j.facingY / len;
+
+    this.sfx.towelLunge();
+    this._spawnBurst(j.x, j.y, '#fff7e8', 8, 95);
+    return true;
+  }
+
+  _doJesseTreatToss() {
+    const j = this.jesse;
+    if (j.treatCd > 0) return false;
+    j.treatCd = j.treatMaxCd;
+    this.stats.treatsTossed += 1;
+
+    const len = Math.hypot(j.facingX, j.facingY) || 1;
+    const dx = j.facingX / len;
+    const dy = j.facingY / len;
+    const targetX = clamp(j.x + dx * 112, PLAY_BOUNDS.left + 20, PLAY_BOUNDS.right - 20);
+    const targetY = clamp(j.y + dy * 112, PLAY_BOUNDS.top + 20, PLAY_BOUNDS.bottom - 20);
+
+    this.treats.push({
+      x: targetX,
+      y: targetY,
+      startX: j.x,
+      startY: j.y,
+      targetX,
+      targetY,
+      airTime: 0.35,
+      life: 4.8,
+      eaten: false,
+    });
+
+    this.sfx.treatToss();
+    this._addBubble('jesse', pickRandom(JESSE_QUOTES.treat), 1.5);
+    return true;
+  }
+
+  getActionStatus() {
+    if (this.role === 'evie') {
+      return {
+        primaryReady: this.evie.zoomieCd <= 0 && this.evie.wipedTimer <= 0,
+        primaryRatio: 1 - clamp(this.evie.zoomieCd / this.evie.zoomieMaxCd, 0, 1),
+        secondaryReady: this.evie.shakeCd <= 0 && this.evie.mudLevel >= 0.2 && this.evie.wipedTimer <= 0,
+        secondaryUnavailable: this.evie.mudLevel < 0.2,
+        secondaryRatio: 1 - clamp(this.evie.shakeCd / this.evie.shakeMaxCd, 0, 1),
+        secondaryHighlight: this.evie.shakeCd <= 0 && this.evie.mudLevel >= 0.32 && dist(this.evie.x, this.evie.y, this.jesse.x, this.jesse.y) < 130,
+      };
+    }
+    return {
+      primaryReady: this.jesse.lungeCd <= 0 && this.jesse.stompTimer <= 0,
+      primaryRatio: 1 - clamp(this.jesse.lungeCd / this.jesse.lungeMaxCd, 0, 1),
+      secondaryReady: this.jesse.treatCd <= 0,
+      secondaryUnavailable: false,
+      secondaryRatio: 1 - clamp(this.jesse.treatCd / this.jesse.treatMaxCd, 0, 1),
+      secondaryHighlight: false,
+    };
+  }
+
+  update(dt) {
+    this.time += dt;
+
+    // On title screen, run a lively background demo loop in the park!
+    if (this.state === 'title') {
+      this._updateTitleDemo(dt);
+      return;
+    }
+    if (this.state === 'paused' || this.state === 'ended') {
+      return;
+    }
+
+    if (this.hitStop > 0) {
+      this.hitStop -= dt;
+      return;
+    }
+
+    // Meltdown dramatic finish beat before showing results
+    if (this.state === 'meltdown') {
+      this.meltdownDelay -= dt;
+      this.shakeAmp = Math.max(4, this.shakeAmp * 0.94);
+      this.jesse.capPopTimer = Math.max(this.jesse.capPopTimer, 0.35);
+      this.jesse.stompTimer = 0.5;
+      this._updateParticles(dt);
+      this._updateFloatingTexts(dt);
+      this._updateBubbles(dt);
+      if (this.meltdownDelay <= 0) {
+        this._finishRound(true);
+      }
+      return;
+    }
+
+    // Main playing countdown
+    this.timeLeft = Math.max(0, this.timeLeft - dt);
+    const wholeSec = Math.ceil(this.timeLeft);
+    if (wholeSec !== this.lastWholeSecond) {
+      this.lastWholeSecond = wholeSec;
+      if (wholeSec <= 10 && wholeSec > 0) {
+        this.sfx.countdownTick(wholeSec <= 5);
+      }
+    }
+
+    if (this.timeLeft <= 0) {
+      this._finishRound(false);
+      return;
+    }
+
+    // Decay timers
+    this.shakeAmp = Math.max(0, this.shakeAmp - dt * 26);
+    this.shockTimer = Math.max(0, this.shockTimer - dt);
+
+    this._updateCharacterTimers(dt);
+    this._updateMovement(dt);
+    this._updatePuddles(dt);
+    this._updateTreats(dt);
+    this._updatePickups(dt);
+    this._updateRainClouds(dt);
+    this._checkPuddleSplashes();
+    this._checkTowelCatch();
+    this._updateDecals(dt);
+    this._updateParticles(dt);
+    this._updateFloatingTexts(dt);
+    this._updateBubbles(dt);
+    this._updateScreenSplats(dt);
+  }
+
+  _updateTitleDemo(dt) {
+    // Gentle lively chase animation behind the title card
+    const a = this.time * 0.85;
+    const ex = 210 + Math.cos(a) * 115;
+    const ey = 420 + Math.sin(a * 1.4) * 145;
+    this.evie.facingX = ex - this.evie.x;
+    this.evie.x = ex;
+    this.evie.y = ey;
+    this.evie.speed = 110;
+    this.evie.mudLevel = 0.35 + Math.sin(this.time * 0.6) * 0.25;
+
+    const jx = 210 + Math.cos(a - 0.65) * 105;
+    const jy = 420 + Math.sin((a - 0.65) * 1.4) * 135;
+    this.jesse.facingX = ex - jx;
+    this.jesse.x = jx;
+    this.jesse.y = jy;
+    this.jesse.speed = 95;
+    this.jesse.mudLevel = 0.25;
+
+    for (const p of this.puddles) {
+      p.spawnAnim = 1;
+      p.rippleTimer = Math.max(0, p.rippleTimer - dt);
+    }
+  }
+
+  _updateCharacterTimers(dt) {
+    const e = this.evie;
+    const j = this.jesse;
+    e.zoomieTimer = Math.max(0, e.zoomieTimer - dt);
+    e.zoomieCd = Math.max(0, e.zoomieCd - dt);
+    e.shakeTimer = Math.max(0, e.shakeTimer - dt);
+    e.shakeCd = Math.max(0, e.shakeCd - dt);
+    e.wipedTimer = Math.max(0, e.wipedTimer - dt);
+    e.wipeImmunity = Math.max(0, e.wipeImmunity - dt);
+    e.turboTimer = Math.max(0, e.turboTimer - dt);
+    e.treatDistractTimer = Math.max(0, e.treatDistractTimer - dt);
+
+    j.lungeTimer = Math.max(0, j.lungeTimer - dt);
+    j.lungeCd = Math.max(0, j.lungeCd - dt);
+    j.treatCd = Math.max(0, j.treatCd - dt);
+    j.capPopTimer = Math.max(0, j.capPopTimer - dt);
+    j.stompTimer = Math.max(0, j.stompTimer - dt);
+    j.boostTimer = Math.max(0, j.boostTimer - dt);
+  }
+
+  _getPlayerInputVector() {
+    let dx = this.joystick.active ? this.joystick.dx : 0;
+    let dy = this.joystick.active ? this.joystick.dy : 0;
+
+    let kx = 0;
+    let ky = 0;
+    if (this.keys.has('ArrowLeft') || this.keys.has('KeyA')) kx -= 1;
+    if (this.keys.has('ArrowRight') || this.keys.has('KeyD')) kx += 1;
+    if (this.keys.has('ArrowUp') || this.keys.has('KeyW')) ky -= 1;
+    if (this.keys.has('ArrowDown') || this.keys.has('KeyS')) ky += 1;
+
+    if (kx !== 0 || ky !== 0) {
+      const len = Math.hypot(kx, ky);
+      dx = kx / len;
+      dy = ky / len;
+    }
+
+    return { dx, dy };
+  }
+
+  _updateMovement(dt) {
+    const input = this._getPlayerInputVector();
+
+    if (this.role === 'evie') {
+      this._moveEvie(dt, input.dx, input.dy);
+      this._updateJesseAI(dt);
+    } else {
+      this._moveJesse(dt, input.dx, input.dy);
+      this._updateEvieAI(dt);
+    }
+  }
+
+  _moveEvie(dt, ix, iy) {
+    const e = this.evie;
+    if (e.wipedTimer > 0 || e.shakeTimer > 0) {
+      e.vx *= 0.82;
+      e.vy *= 0.82;
+      e.speed = Math.hypot(e.vx, e.vy);
+      e.x += e.vx * dt;
+      e.y += e.vy * dt;
+      this._resolveCollisions(e);
+      return;
+    }
+
+    let maxSpeed = 166;
+    if (e.zoomieTimer > 0) maxSpeed = 320;
+    else if (e.turboTimer > 0) maxSpeed = 238;
+
+    // Keep moving forward during zoomie dash even if player lifts finger
+    if (e.zoomieTimer > 0 && Math.hypot(ix, iy) < 0.15) {
+      const fl = Math.hypot(e.facingX, e.facingY) || 1;
+      ix = e.facingX / fl;
+      iy = e.facingY / fl;
+    }
+
+    const targetVx = ix * maxSpeed;
+    const targetVy = iy * maxSpeed;
+    const accel = 13;
+    e.vx += (targetVx - e.vx) * Math.min(1, accel * dt);
+    e.vy += (targetVy - e.vy) * Math.min(1, accel * dt);
+    e.speed = Math.hypot(e.vx, e.vy);
+
+    if (e.speed > 14) {
+      e.facingX = e.vx / e.speed;
+      e.facingY = e.vy / e.speed;
+    }
+
+    e.x += e.vx * dt;
+    e.y += e.vy * dt;
+    this._resolveCollisions(e);
+
+    // Trail muddy pawprints when Evie has mud!
+    if (e.mudLevel > 0.14 && e.speed > 45) {
+      e.pawTimer -= dt;
+      if (e.pawTimer <= 0) {
+        e.pawTimer = e.zoomieTimer > 0 ? 0.08 : 0.16;
+        this.decals.push({
+          type: 'paw',
+          x: e.x + (Math.random() - 0.5) * 10,
+          y: e.y + 11,
+          angle: Math.atan2(e.vy, e.vx) + Math.PI * 0.5,
+          life: 4.5,
+          maxLife: 4.5,
+          color: e.turboTimer > 0 ? '#78481f' : '#5e381c',
+        });
+      }
+    }
+  }
+
+  _moveJesse(dt, ix, iy) {
+    const j = this.jesse;
+    if (j.stompTimer > 0) {
+      j.vx *= 0.78;
+      j.vy *= 0.78;
+      j.speed = Math.hypot(j.vx, j.vy);
+      j.x += j.vx * dt;
+      j.y += j.vy * dt;
+      this._resolveCollisions(j);
+      return;
+    }
+
+    if (j.lungeTimer > 0) {
+      const lungeSpeed = 315;
+      j.vx = j.lungeDirX * lungeSpeed;
+      j.vy = j.lungeDirY * lungeSpeed;
+      j.speed = lungeSpeed;
+      j.x += j.vx * dt;
+      j.y += j.vy * dt;
+      this._resolveCollisions(j);
+      return;
+    }
+
+    let maxSpeed = 158;
+    if (j.boostTimer > 0) maxSpeed = 212;
+    else if (this.role === 'evie') {
+      // AI Jesse scales up slightly with desperation!
+      maxSpeed = 136 + (this.frustration / 100) * 28;
+    }
+
+    const targetVx = ix * maxSpeed;
+    const targetVy = iy * maxSpeed;
+    j.vx += (targetVx - j.vx) * Math.min(1, 11 * dt);
+    j.vy += (targetVy - j.vy) * Math.min(1, 11 * dt);
+    j.speed = Math.hypot(j.vx, j.vy);
+
+    if (j.speed > 14) {
+      j.facingX = j.vx / j.speed;
+      j.facingY = j.vy / j.speed;
+    }
+
+    j.x += j.vx * dt;
+    j.y += j.vy * dt;
+    this._resolveCollisions(j);
+
+    // Muddy sneaker prints if Jesse is covered in mud!
+    if (j.mudLevel > 0.35 && j.speed > 45) {
+      j.bootTimer -= dt;
+      if (j.bootTimer <= 0) {
+        j.bootTimer = 0.26;
+        this.decals.push({
+          type: 'boot',
+          x: j.x + (Math.random() - 0.5) * 10,
+          y: j.y + 14,
+          angle: Math.atan2(j.vy, j.vx),
+          life: 3.5,
+          maxLife: 3.5,
+          color: '#5c381f',
+        });
+      }
+    }
+  }
+
+  /** Smart, comical AI Jesse (when player plays as Evie) */
+  _updateJesseAI(dt) {
+    const j = this.jesse;
+    const e = this.evie;
+
+    // Predict slightly ahead of Evie
+    const dToEvie = dist(j.x, j.y, e.x, e.y);
+    const lead = clamp(dToEvie / 260, 0, 0.38);
+    let tx = e.x + e.vx * lead;
+    let ty = e.y + e.vy * lead;
+
+    // Occasionally intercept tennis ball if very close
+    for (const pk of this.pickups) {
+      if (pk.type === 'ball' && dist(j.x, j.y, pk.x, pk.y) < 85) {
+        tx = pk.x;
+        ty = pk.y;
+        break;
+      }
+    }
+
+    const { ix, iy } = this._steerWithAvoidance(j, tx, ty);
+    this._moveJesse(dt, ix, iy);
+
+    // AI Towel Lunge when close & Evie is not immune
+    if (dToEvie < 82 && dToEvie > 26 && j.lungeCd <= 0 && j.stompTimer <= 0 && e.wipeImmunity <= 0 && e.wipedTimer <= 0) {
+      const dx = e.x - j.x;
+      const dy = e.y - j.y;
+      const l = Math.hypot(dx, dy) || 1;
+      j.facingX = dx / l;
+      j.facingY = dy / l;
+      this._doJesseLunge();
+    }
+
+    // Occasional AI decoy Treat Toss when Evie is heading for a Giant Mud Pit
+    this.aiTreatCooldown -= dt;
+    if (this.aiTreatCooldown <= 0 && j.treatCd <= 0 && dToEvie > 110 && dToEvie < 220) {
+      this.aiTreatCooldown = 12 + Math.random() * 6;
+      const dx = e.x - j.x;
+      const dy = e.y - j.y;
+      const l = Math.hypot(dx, dy) || 1;
+      j.facingX = dx / l;
+      j.facingY = dy / l;
+      this._doJesseTreatToss();
+    }
+  }
+
+  /** Chaotic, joyful AI Evie (when player plays as Jesse) */
+  _updateEvieAI(dt) {
+    const e = this.evie;
+    const j = this.jesse;
+    const dToJesse = dist(e.x, e.y, j.x, j.y);
+
+    // 1. Check if Jesse tossed an irresistible Treat nearby!
+    let activeTreat = null;
+    for (const tr of this.treats) {
+      if (!tr.eaten && tr.airTime <= 0 && dist(e.x, e.y, tr.x, tr.y) < 235) {
+        activeTreat = tr;
+        break;
+      }
+    }
+
+    if (activeTreat) {
+      e.treatDistractTimer = 0.25;
+      const { ix, iy } = this._steerWithAvoidance(e, activeTreat.x, activeTreat.y);
+      this._moveEvie(dt, ix, iy);
+      return;
+    }
+
+    // 2. Cheeky Mud Shake if muddy & Jesse corners her!
+    if (e.mudLevel >= 0.45 && dToJesse < 92 && e.shakeCd <= 0 && e.wipedTimer <= 0) {
+      this._doEvieMudShake();
+      return;
+    }
+
+    // 3. Emergency Zoomie Dash if Jesse lunges or gets super close!
+    if ((dToJesse < 74 || (j.lungeTimer > 0 && dToJesse < 108)) && e.zoomieCd <= 0 && e.wipedTimer <= 0) {
+      const awayX = e.x - j.x;
+      const awayY = e.y - j.y;
+      const l = Math.hypot(awayX, awayY) || 1;
+      e.facingX = awayX / l;
+      e.facingY = awayY / l;
+      this._doEvieZoomie();
+    }
+
+    // 4. Chase Squirrel / Tennis Ball if nearby!
+    let targetX = null;
+    let targetY = null;
+    for (const pk of this.pickups) {
+      if (dist(e.x, e.y, pk.x, pk.y) < 190) {
+        targetX = pk.x;
+        targetY = pk.y;
+        break;
+      }
+    }
+
+    // 5. Otherwise pick the juiciest safest mud puddle!
+    this.aiRetargetTimer -= dt;
+    if (targetX === null) {
+      let chosen = this.puddles.find((p) => p.id === this.aiTargetPuddleId && p.juiciness > 0.45);
+      if (!chosen || this.aiRetargetTimer <= 0) {
+        this.aiRetargetTimer = 0.65;
+        let bestScore = -Infinity;
+        for (const p of this.puddles) {
+          if (p.juiciness < 0.42) continue;
+          const de = dist(e.x, e.y, p.x, p.y);
+          const dj = dist(j.x, j.y, p.x, p.y);
+          const tierBonus = p.tier === 'giant' ? 140 : p.tier === 'medium' ? 55 : 0;
+          const score = tierBonus + dj * 0.72 - de * 0.85 + p.juiciness * 45;
+          if (score > bestScore) {
+            bestScore = score;
+            chosen = p;
+          }
+        }
+        this.aiTargetPuddleId = chosen ? chosen.id : null;
+      }
+      if (chosen) {
+        targetX = chosen.x;
+        targetY = chosen.y;
+      } else {
+        // Evade Jesse in wide arc while puddles refill
+        targetX = j.x > WORLD_W * 0.5 ? 110 : 310;
+        targetY = j.y > WORLD_H * 0.5 ? 210 : 580;
+      }
+    }
+
+    // Blend goal vector with Jesse avoidance so Evie jukes playfully!
+    let { ix, iy } = this._steerWithAvoidance(e, targetX, targetY);
+    if (dToJesse < 128) {
+      const fleeWeight = clamp((128 - dToJesse) / 90, 0, 1.35);
+      const ax = (e.x - j.x) / (dToJesse || 1);
+      const ay = (e.y - j.y) / (dToJesse || 1);
+      ix += ax * fleeWeight;
+      iy += ay * fleeWeight;
+      const len = Math.hypot(ix, iy) || 1;
+      ix /= len;
+      iy /= len;
+    }
+
+    // Slightly slower base AI Evie speed so human Jesse has fair, thrilling chases
+    this._moveEvie(dt, ix * 0.88, iy * 0.88);
+  }
+
+  _steerWithAvoidance(actor, tx, ty) {
+    let dx = tx - actor.x;
+    let dy = ty - actor.y;
+    const d = Math.hypot(dx, dy);
+    if (d > 4) {
+      dx /= d;
+      dy /= d;
+    } else {
+      return { ix: 0, iy: 0 };
+    }
+
+    // Smoothly push around benches & trees
+    for (const obs of this.layout.obstacles) {
+      const ox = actor.x - obs.x;
+      const oy = actor.y - obs.y;
+      const od = Math.hypot(ox, oy);
+      const safe = obs.radius + actor.radius + 26;
+      if (od < safe && od > 0.1) {
+        const push = (safe - od) / safe;
+        dx += (ox / od) * push * 1.5;
+        dy += (oy / od) * push * 1.5;
+      }
+    }
+
+    const len = Math.hypot(dx, dy) || 1;
+    return { ix: dx / len, iy: dy / len };
+  }
+
+  _resolveCollisions(entity) {
+    entity.x = clamp(entity.x, PLAY_BOUNDS.left + entity.radius, PLAY_BOUNDS.right - entity.radius);
+    entity.y = clamp(entity.y, PLAY_BOUNDS.top + entity.radius, PLAY_BOUNDS.bottom - entity.radius);
+
+    for (const obs of this.layout.obstacles) {
+      if (obs.type === 'bench') {
+        // Capsule / rounded-rect pushout
+        const closestX = clamp(entity.x, obs.x - obs.rx, obs.x + obs.rx);
+        const closestY = clamp(entity.y, obs.y - obs.ry, obs.y + obs.ry);
+        const dx = entity.x - closestX;
+        const dy = entity.y - closestY;
+        const d = Math.hypot(dx, dy);
+        if (d < entity.radius && d > 0.001) {
+          const overlap = entity.radius - d;
+          entity.x += (dx / d) * overlap;
+          entity.y += (dy / d) * overlap;
+        }
+      } else {
+        const dx = entity.x - obs.x;
+        const dy = entity.y - obs.y;
+        const d = Math.hypot(dx, dy);
+        const minD = obs.radius + entity.radius;
+        if (d < minD && d > 0.001) {
+          const overlap = minD - d;
+          entity.x += (dx / d) * overlap;
+          entity.y += (dy / d) * overlap;
+        }
+      }
+    }
+  }
+
+  _updatePuddles(dt) {
+    for (const p of this.puddles) {
+      p.spawnAnim = Math.min(1, p.spawnAnim + dt * 3.5);
+      p.cooldown = Math.max(0, p.cooldown - dt);
+      p.rippleTimer = Math.max(0, p.rippleTimer - dt);
+      if (p.cooldown <= 0 && p.juiciness < 1) {
+        p.juiciness = Math.min(1, p.juiciness + dt * 0.095);
+      }
+    }
+  }
+
+  _checkPuddleSplashes() {
+    const e = this.evie;
+    if (e.wipedTimer > 0) return;
+
+    for (const p of this.puddles) {
+      if (p.cooldown > 0 || p.juiciness < 0.38) continue;
+      const d = dist(e.x, e.y, p.x, p.y);
+      if (d < p.radius * 0.85 + e.radius * 0.55) {
+        this._triggerPuddleSplash(p);
+        break;
+      }
+    }
+  }
+
+  _triggerPuddleSplash(p) {
+    const e = this.evie;
+    const j = this.jesse;
+
+    const dashBonus = e.zoomieTimer > 0 || e.turboTimer > 0 ? 1.25 : 1.0;
+    const mudMultiplier = 1 + e.mudLevel * 0.32;
+    const frustGain = p.messValue * p.juiciness * dashBonus * mudMultiplier;
+    const scoreGain = Math.round(p.score * p.juiciness * dashBonus * mudMultiplier);
+
+    p.juiciness = 0.14;
+    p.cooldown = p.tier === 'giant' ? 4.8 : 3.4;
+    p.rippleTimer = 0.55;
+
+    this.stats.puddlesHit += 1;
+    if (p.tier === 'giant') this.stats.giantPitsHit += 1;
+
+    // Make Evie muddier!
+    e.mudLevel = clamp(e.mudLevel + (p.tier === 'giant' ? 0.28 : p.tier === 'medium' ? 0.18 : 0.11), 0, 1);
+
+    // Sound + particles + ground splatter decals
+    this.sfx.splash(p.splashPower);
+    this._spawnMudParticles(p.x, p.y, p.tier === 'giant' ? 30 : 16, p.tier === 'giant' ? 185 : 125);
+    for (let i = 0; i < (p.tier === 'giant' ? 6 : 3); i++) {
+      const a = Math.random() * Math.PI * 2;
+      const r = p.radius * (0.85 + Math.random() * 0.65);
+      this.decals.push({
+        type: 'splat',
+        x: p.x + Math.cos(a) * r,
+        y: p.y + Math.sin(a) * r,
+        r: 4 + Math.random() * 5,
+        life: 8,
+        maxLife: 8,
+        color: '#60391d',
+      });
+    }
+
+    if (this.role === 'evie') {
+      this.score += scoreGain;
+      this._addFloatingText(
+        p.x,
+        p.y - 26,
+        p.tier === 'giant' ? `+${scoreGain} MEGA SPLASH!` : `+${scoreGain}`,
+        p.tier === 'giant' ? '#ffcb47' : '#fff9ee'
+      );
+    }
+
+    // Did splash spray Jesse directly?
+    const dJesse = dist(p.x, p.y, j.x, j.y);
+    const sprayRange = p.tier === 'giant' ? 148 : 102;
+    let directHit = false;
+    if (dJesse < sprayRange) {
+      directHit = true;
+      this.stats.jesseSplashes += 1;
+      j.mudLevel = clamp(j.mudLevel + (p.tier === 'giant' ? 0.26 : 0.15), 0, 1);
+      j.capPopTimer = 0.55;
+      this.shockTimer = 0.55;
+      this._addScreenSplat(p.tier === 'giant' ? 2 : 1);
+      if (this.role === 'evie') {
+        this.score += 80;
+        this._addFloatingText(j.x, j.y - 36, 'SPLASHED JESSE! +80', '#ff8c69');
+      }
+    } else if (p.tier === 'giant') {
+      j.mudLevel = clamp(j.mudLevel + 0.08, 0, 1);
+      j.capPopTimer = 0.45;
+      this.shockTimer = 0.45;
+      this._addScreenSplat(1);
+    }
+
+    // Shake + micro hitstop on giant mud pits
+    if (p.tier === 'giant') {
+      this.shakeAmp = Math.max(this.shakeAmp, 9);
+      this.hitStop = 0.04;
+      this._addBubble('evie', pickRandom(EVIE_QUOTES.mega), 1.3);
+      this._addBubble('jesse', pickRandom(JESSE_QUOTES.high), 1.9);
+      this.sfx.frustration(3);
+    } else {
+      this.shakeAmp = Math.max(this.shakeAmp, 3.8);
+      if (Math.random() < 0.45) {
+        this._addBubble('evie', pickRandom(EVIE_QUOTES.splash), 1.0);
+      }
+      if (directHit) {
+        this._addBubble('jesse', pickRandom(this.frustration > 55 ? JESSE_QUOTES.high : JESSE_QUOTES.mid), 1.7);
+        this.sfx.frustration(this.frustration > 60 ? 3 : 2);
+      }
+    }
+
+    this._addFrustration(frustGain + (directHit ? 4.5 : 0), directHit || p.tier === 'giant');
+  }
+
+  _addFrustration(amount, dramatic = false) {
+    this.frustration = clamp(this.frustration + amount, 0, 100);
+    this.peakFrustration = Math.max(this.peakFrustration, this.frustration);
+
+    // Check comical frustration milestones (25%, 50%, 75%)
+    const milestones = [25, 50, 75];
+    for (const m of milestones) {
+      if (this.frustration >= m && this.lastMilestone < m) {
+        this.lastMilestone = m;
+        this.jesse.capPopTimer = 0.55;
+        this.shockTimer = 0.55;
+        if (m === 25) {
+          this._addBubble('jesse', pickRandom(JESSE_QUOTES.low), 1.9);
+          this.sfx.frustration(1);
+        } else if (m === 50) {
+          this._addBubble('jesse', pickRandom(JESSE_QUOTES.mid), 2.1);
+          this.sfx.frustration(2);
+        } else if (m === 75) {
+          this._addBubble('jesse', pickRandom(JESSE_QUOTES.high), 2.2);
+          this.sfx.frustration(3);
+          this.callbacks.onBanner?.('😤 JESSE IS BOILING OVER!');
+        }
+      }
+    }
+
+    if (dramatic && this.frustration > 70) {
+      this.jesse.stompTimer = Math.max(this.jesse.stompTimer, 0.25);
+    }
+
+    // FULL MELTDOWN at 100%!
+    if (this.frustration >= 100 && this.state === 'playing') {
+      this.state = 'meltdown';
+      this.meltdownDelay = 1.45;
+      this.jesse.mudLevel = Math.max(this.jesse.mudLevel, 0.85);
+      this.jesse.capPopTimer = 1.4;
+      this.shockTimer = 1.4;
+      this.shakeAmp = 14;
+      this._addScreenSplat(3);
+      this._addBubble('jesse', 'EVIE!! FULL MELTDOWN!!', 1.6);
+      this.callbacks.onBanner?.('🌋 100% FULL MELTDOWN!!');
+      this.sfx.meltdown();
+    }
+  }
+
+  _checkTowelCatch() {
+    const e = this.evie;
+    const j = this.jesse;
+    if (e.wipeImmunity > 0 || e.wipedTimer > 0) return;
+
+    const d = dist(e.x, e.y, j.x, j.y);
+    const catchDist = j.lungeTimer > 0 ? 48 : 34;
+
+    if (d < catchDist && (j.lungeTimer > 0 || this.role === 'jesse')) {
+      // Only let passive contact wipe if lunging OR playing as Jesse with direct tag
+      if (j.lungeTimer <= 0 && d > 33) return;
+      if (j.lungeTimer > 0 && j.lungeHitDone) return;
+      j.lungeHitDone = true;
+
+      this.stats.towelWipes += 1;
+      const mudCleaned = Math.min(e.mudLevel, 0.36);
+      e.mudLevel = Math.max(0.02, e.mudLevel - 0.36);
+      // Jesse's towel picks up a tiny bit of the mud he wipes off!
+      j.mudLevel = clamp(j.mudLevel + mudCleaned * 0.25, 0, 1);
+
+      const relief = 7.5 + mudCleaned * 18;
+      this.frustration = clamp(this.frustration - relief, 0, 100);
+
+      e.wipedTimer = 0.85;
+      e.wipeImmunity = 1.7;
+      // Playful bounce apart so Evie can dash off afterward
+      const dx = e.x - j.x;
+      const dy = e.y - j.y;
+      const l = Math.hypot(dx, dy) || 1;
+      e.vx = (dx / l) * 195;
+      e.vy = (dy / l) * 195;
+
+      this.sfx.wipeClean();
+      this._spawnBurst(e.x, e.y, '#9ef0ff', 16, 130);
+      this._addBubble('jesse', pickRandom(JESSE_QUOTES.wipe), 1.5);
+      this.hitStop = 0.04;
+      this.shakeAmp = Math.max(this.shakeAmp, 5);
+
+      if (this.role === 'jesse') {
+        const pts = Math.round(160 + mudCleaned * 250);
+        this.score += pts;
+        this._addFloatingText(e.x, e.y - 30, `WIPE CLEAN! +${pts}`, '#9ef0ff');
+      } else {
+        this._addFloatingText(e.x, e.y - 30, 'TOWEL WIPED!', '#9ef0ff');
+      }
+    }
+  }
+
+  _updateTreats(dt) {
+    for (let i = this.treats.length - 1; i >= 0; i--) {
+      const tr = this.treats[i];
+      if (tr.airTime > 0) {
+        tr.airTime = Math.max(0, tr.airTime - dt);
+        const prog = 1 - tr.airTime / 0.35;
+        tr.x = tr.startX + (tr.targetX - tr.startX) * prog;
+        tr.y = tr.startY + (tr.targetY - tr.startY) * prog;
+      } else {
+        tr.life -= dt;
+        // Evie munches treat on contact!
+        if (dist(this.evie.x, this.evie.y, tr.x, tr.y) < 28) {
+          tr.eaten = true;
+          this.evie.wipedTimer = Math.max(this.evie.wipedTimer, this.role === 'jesse' ? 1.15 : 0.45);
+          this.sfx.bark();
+          this._spawnBurst(tr.x, tr.y, '#ffe082', 12, 95);
+          this._addFloatingText(tr.x, tr.y - 20, 'CRUNCH! 🦴', '#ffcb47');
+          if (this.role === 'jesse') {
+            this.score += 90;
+          }
+          this.treats.splice(i, 1);
+          continue;
+        }
+      }
+      if (tr.life <= 0) {
+        this.treats.splice(i, 1);
+      }
+    }
+  }
+
+  _updatePickups(dt) {
+    this.pickupSpawnTimer -= dt;
+    if (this.pickupSpawnTimer <= 0 && this.pickups.length < 1) {
+      this.pickupSpawnTimer = 12 + Math.random() * 5;
+      const isSquirrel = Math.random() < 0.48;
+      if (isSquirrel) {
+        const fromLeft = Math.random() < 0.5;
+        const y = PLAY_BOUNDS.top + 80 + Math.random() * (PLAY_BOUNDS.bottom - PLAY_BOUNDS.top - 160);
+        this.pickups.push({
+          type: 'squirrel',
+          x: fromLeft ? PLAY_BOUNDS.left + 8 : PLAY_BOUNDS.right - 8,
+          y,
+          vx: fromLeft ? 76 : -76,
+          vy: (Math.random() - 0.5) * 32,
+          life: 8.5,
+        });
+        this.callbacks.onBanner?.('🐿️ SQUIRREL!! Evie Zoomie Alert!');
+      } else {
+        const spot = this._findClearSpot(24);
+        this.pickups.push({
+          type: 'ball',
+          x: spot.x,
+          y: spot.y,
+          vx: 0,
+          vy: 0,
+          life: 10,
+        });
+        this.callbacks.onBanner?.('🎾 Tennis Ball! Grab for Speed Boost!');
+      }
+    }
+
+    for (let i = this.pickups.length - 1; i >= 0; i--) {
+      const pk = this.pickups[i];
+      pk.life -= dt;
+      if (pk.type === 'squirrel') {
+        pk.x += pk.vx * dt;
+        pk.y += pk.vy * dt + Math.sin(this.time * 8) * 18 * dt;
+        pk.y = clamp(pk.y, PLAY_BOUNDS.top + 24, PLAY_BOUNDS.bottom - 24);
+        if (pk.x < PLAY_BOUNDS.left - 12 || pk.x > PLAY_BOUNDS.right + 12) {
+          this.pickups.splice(i, 1);
+          continue;
+        }
+      }
+
+      // Evie grabs pickup -> TURBO ZOOMIES!
+      if (dist(this.evie.x, this.evie.y, pk.x, pk.y) < 30) {
+        this.evie.turboTimer = 4.2;
+        this.sfx.powerup();
+        this.sfx.bark();
+        this._spawnBurst(pk.x, pk.y, '#ffdf5e', 16, 130);
+        this._addBubble('evie', pk.type === 'squirrel' ? pickRandom(EVIE_QUOTES.squirrel) : 'TENNIS BALL!!', 1.5);
+        this._addFloatingText(this.evie.x, this.evie.y - 32, 'TURBO ZOOMIES!', '#ffdf5e');
+        if (this.role === 'evie') this.score += 120;
+        this.pickups.splice(i, 1);
+        continue;
+      }
+
+      // Jesse grabs Tennis Ball -> Dad Sprint Boost!
+      if (pk.type === 'ball' && dist(this.jesse.x, this.jesse.y, pk.x, pk.y) < 30) {
+        this.jesse.boostTimer = 3.8;
+        this.sfx.powerup();
+        this._spawnBurst(pk.x, pk.y, '#c8f03e', 14, 110);
+        this._addFloatingText(this.jesse.x, this.jesse.y - 32, 'DAD SPRINT!', '#c8f03e');
+        if (this.role === 'jesse') this.score += 120;
+        this.pickups.splice(i, 1);
+        continue;
+      }
+
+      if (pk.life <= 0) {
+        this.pickups.splice(i, 1);
+      }
+    }
+  }
+
+  _updateRainClouds(dt) {
+    this.cloudSpawnTimer -= dt;
+    if (this.cloudSpawnTimer <= 0 && this.clouds.length < 1) {
+      this.cloudSpawnTimer = 11.5 + Math.random() * 4;
+      const fromLeft = Math.random() < 0.5;
+      const y = PLAY_BOUNDS.top + 60 + Math.random() * (PLAY_BOUNDS.bottom - PLAY_BOUNDS.top - 160);
+      this.clouds.push({
+        x: fromLeft ? -45 : WORLD_W + 45,
+        y,
+        vx: fromLeft ? 58 : -58,
+        droppedPuddle: false,
+      });
+      this.callbacks.onBanner?.('🌧️ Rain Cloud! Fresh Mud Puddles!');
+    }
+
+    for (let i = this.clouds.length - 1; i >= 0; i--) {
+      const c = this.clouds[i];
+      c.x += c.vx * dt;
+
+      // Refill any puddles the rain cloud passes over!
+      for (const p of this.puddles) {
+        if (dist(c.x, c.y + 38, p.x, p.y) < p.radius + 45) {
+          p.juiciness = Math.min(1, p.juiciness + dt * 0.9);
+          p.cooldown = Math.min(p.cooldown, 0.25);
+        }
+      }
+
+      // Drop a fresh puddle near the middle of its pass!
+      if (!c.droppedPuddle && c.x > 110 && c.x < WORLD_W - 110) {
+        c.droppedPuddle = true;
+        if (this.puddles.length < 10) {
+          const wantGiant = this.timeLeft < 36 && this.puddles.filter((p) => p.tier === 'giant').length < 2;
+          const tier = wantGiant ? 'giant' : Math.random() < 0.55 ? 'medium' : 'small';
+          const spot = this._findClearSpot(tier === 'giant' ? 44 : 28);
+          this.puddles.push(createPuddle(this.nextPuddleId++, spot.x, spot.y, tier));
+        }
+      }
+
+      if (c.x < -80 || c.x > WORLD_W + 80) {
+        this.clouds.splice(i, 1);
+      }
+    }
+  }
+
+  _spawnMudParticles(x, y, count, speed) {
+    const colors = ['#593218', '#754624', '#8f5a33', '#3e210e', '#b27a4d'];
+    for (let i = 0; i < count; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const spd = speed * (0.35 + Math.random() * 0.85);
+      this.particles.push({
+        x,
+        y,
+        vx: Math.cos(a) * spd,
+        vy: Math.sin(a) * spd - 40,
+        gravity: 280,
+        r: 2.8 + Math.random() * 4.5,
+        color: colors[i % colors.length],
+        life: 0.45 + Math.random() * 0.35,
+        maxLife: 0.8,
+      });
+    }
+  }
+
+  _spawnBurst(x, y, color, count, speed) {
+    for (let i = 0; i < count; i++) {
+      const a = (i / count) * Math.PI * 2 + Math.random() * 0.3;
+      const spd = speed * (0.45 + Math.random() * 0.65);
+      this.particles.push({
+        x,
+        y,
+        vx: Math.cos(a) * spd,
+        vy: Math.sin(a) * spd,
+        gravity: 40,
+        r: 2.5 + Math.random() * 3.2,
+        color,
+        life: 0.35 + Math.random() * 0.25,
+        maxLife: 0.6,
+      });
+    }
+  }
+
+  _addFloatingText(x, y, text, color = '#fff9ee') {
+    this.floatingTexts.push({ x, y, text, color, life: 1.05, maxLife: 1.05 });
+  }
+
+  _addBubble(owner, text, duration = 1.8) {
+    // Replace existing bubble from same speaker so speech stays crisp
+    this.bubbles = this.bubbles.filter((b) => b.owner !== owner);
+    this.bubbles.push({ owner, text, life: duration, maxLife: duration });
+  }
+
+  _addScreenSplat(count = 1) {
+    for (let i = 0; i < count; i++) {
+      // Keep splats mostly around screen edges so gameplay stays clear!
+      const edge = Math.floor(Math.random() * 4);
+      let nx = Math.random();
+      let ny = Math.random();
+      if (edge === 0) nx = 0.06 + Math.random() * 0.18;
+      else if (edge === 1) nx = 0.76 + Math.random() * 0.18;
+      else if (edge === 2) ny = 0.18 + Math.random() * 0.15;
+      else ny = 0.72 + Math.random() * 0.18;
+
+      this.screenSplats.push({
+        nx,
+        ny,
+        r: 14 + Math.random() * 16,
+        drip: 0,
+        life: 3.6,
+        maxLife: 3.6,
+        seed: Math.random() * 10,
+      });
+    }
+    if (this.screenSplats.length > 7) {
+      this.screenSplats.splice(0, this.screenSplats.length - 7);
+    }
+  }
+
+  _updateDecals(dt) {
+    for (let i = this.decals.length - 1; i >= 0; i--) {
+      this.decals[i].life -= dt;
+      if (this.decals[i].life <= 0) this.decals.splice(i, 1);
+    }
+    if (this.decals.length > 90) {
+      this.decals.splice(0, this.decals.length - 90);
+    }
+  }
+
+  _updateParticles(dt) {
+    for (let i = this.particles.length - 1; i >= 0; i--) {
+      const p = this.particles[i];
+      p.life -= dt;
+      p.vy += p.gravity * dt;
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.vx *= 0.96;
+      if (p.life <= 0) this.particles.splice(i, 1);
+    }
+  }
+
+  _updateFloatingTexts(dt) {
+    for (let i = this.floatingTexts.length - 1; i >= 0; i--) {
+      const f = this.floatingTexts[i];
+      f.life -= dt;
+      f.y -= 36 * dt;
+      if (f.life <= 0) this.floatingTexts.splice(i, 1);
+    }
+  }
+
+  _updateBubbles(dt) {
+    for (let i = this.bubbles.length - 1; i >= 0; i--) {
+      this.bubbles[i].life -= dt;
+      if (this.bubbles[i].life <= 0) this.bubbles.splice(i, 1);
+    }
+  }
+
+  _updateScreenSplats(dt) {
+    for (let i = this.screenSplats.length - 1; i >= 0; i--) {
+      const s = this.screenSplats[i];
+      s.life -= dt;
+      s.drip += dt * 7;
+      if (s.life <= 0) this.screenSplats.splice(i, 1);
+    }
+  }
+
+  _finishRound(isMeltdown) {
+    this.state = 'ended';
+    this.joystick.active = false;
+    this.joystick.dx = 0;
+    this.joystick.dy = 0;
+
+    // Bonus scoring for Jesse surviving with low frustration, or Evie fast Meltdown!
+    let finalScore = this.score;
+    if (this.role === 'evie' && isMeltdown) {
+      finalScore += Math.round(this.timeLeft * 35) + 500;
+    } else if (this.role === 'jesse' && !isMeltdown) {
+      finalScore += Math.round((100 - this.frustration) * 18) + 300;
+    }
+    this.score = finalScore;
+
+    const playerWon = (this.role === 'evie' && isMeltdown) || (this.role === 'jesse' && !isMeltdown);
+    if (playerWon && !isMeltdown) {
+      this.sfx.victory();
+    }
+
+    this.callbacks.onRoundEnd?.({
+      role: this.role,
+      playerWon,
+      isMeltdown,
+      score: finalScore,
+      frustration: Math.round(this.frustration),
+      peakFrustration: Math.round(this.peakFrustration),
+      evieMud: Math.round(this.evie.mudLevel * 100),
+      jesseMud: Math.round(this.jesse.mudLevel * 100),
+      timeRemaining: Math.ceil(this.timeLeft),
+      rank: getMessRank(Math.round(this.peakFrustration)),
+      stats: { ...this.stats },
+    });
+  }
+
+  render() {
+    const ctx = this.ctx;
+    ctx.save();
+    ctx.scale(this.dpr, this.dpr);
+
+    // Fill letterbox margins smoothly with matching meadow green
+    ctx.fillStyle = '#4e9146';
+    ctx.fillRect(0, 0, this.viewW, this.viewH);
+
+    // Apply world transform + subtle camera shake
+    const sx = this.shakeAmp > 0.2 ? (Math.random() - 0.5) * this.shakeAmp : 0;
+    const sy = this.shakeAmp > 0.2 ? (Math.random() - 0.5) * this.shakeAmp : 0;
+
+    ctx.save();
+    ctx.translate(this.offsetX + sx, this.offsetY + sy);
+    ctx.scale(this.scale, this.scale);
+
+    // 1. Park ground, path & perimeter fence
+    drawParkGround(ctx, this.layout, this.time);
+
+    // 2. Muddy pawprints & splash decals
+    drawGroundDecals(ctx, this.decals);
+
+    // 3. Mud puddles
+    drawPuddles(ctx, this.puddles, this.time);
+
+    // 4. Pickups & tossed treats
+    drawPickups(ctx, this.pickups, this.treats, this.time);
+
+    // 5. Depth-sorted actors & obstacles (Y-sorted so characters walk behind/in front cleanly!)
+    const drawList = [
+      ...this.layout.obstacles.map((obs) => ({
+        y: obs.y,
+        draw: () => drawObstacleBase(ctx, obs),
+      })),
+      {
+        y: this.evie.y,
+        draw: () => drawEvie(ctx, this.evie, this.time),
+      },
+      {
+        y: this.jesse.y,
+        draw: () => drawJesse(ctx, this.jesse, this.time, this.frustration / 100),
+      },
+    ];
+    drawList.sort((a, b) => a.y - b.y);
+    for (const item of drawList) item.draw();
+
+    // 6. Tree canopies (softly translucent if Evie or Jesse runs right under them)
+    for (const obs of this.layout.obstacles) {
+      if (obs.type !== 'tree') continue;
+      const nearActor =
+        dist(this.evie.x, this.evie.y, obs.x, obs.y - 18) < 38 ||
+        dist(this.jesse.x, this.jesse.y, obs.x, obs.y - 18) < 38;
+      drawTreeCanopy(ctx, obs, this.time, nearActor ? 0.52 : 0.96);
+    }
+
+    // 7. Mud splash & sparkle particles
+    for (const p of this.particles) {
+      const alpha = clamp(p.life / p.maxLife, 0, 1);
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = p.color;
+      ctx.strokeStyle = '#2b1d16';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // 8. Drifting Rain Clouds overhead
+    drawRainClouds(ctx, this.clouds, this.time);
+
+    // 9. Floating score & status callouts
+    for (const f of this.floatingTexts) {
+      const alpha = clamp(f.life / f.maxLife, 0, 1);
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.font = '700 15px Fredoka, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.lineWidth = 4;
+      ctx.strokeStyle = '#2b1d16';
+      ctx.strokeText(f.text, f.x, f.y);
+      ctx.fillStyle = f.color;
+      ctx.fillText(f.text, f.x, f.y);
+      ctx.restore();
+    }
+
+    // 10. Comic speech bubbles!
+    this._drawBubbles(ctx);
+
+    ctx.restore(); // end world space
+
+    // 11. Screen-space Mud Lens Splatters
+    this._drawScreenSplats(ctx);
+
+    // 12. Floating Virtual Joystick overlay (screen space)
+    if (this.joystick.active && this.state === 'playing') {
+      this._drawJoystick(ctx);
+    }
+
+    ctx.restore();
+  }
+
+  _drawBubbles(ctx) {
+    for (const b of this.bubbles) {
+      const actor = b.owner === 'jesse' ? this.jesse : this.evie;
+      const alpha = clamp(b.life / 0.35, 0, 1);
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.font = '700 12.5px Fredoka, sans-serif';
+      const padX = 10;
+      const textW = ctx.measureText(b.text).width;
+      const bw = textW + padX * 2;
+      const bh = 25;
+
+      const bx = clamp(actor.x, 12 + bw * 0.5, WORLD_W - 12 - bw * 0.5);
+      const by = clamp(actor.y - (b.owner === 'jesse' ? 54 : 42), 108, WORLD_H - 40);
+
+      // Bubble body
+      ctx.fillStyle = b.owner === 'jesse' ? '#fff9ee' : '#fff0b8';
+      ctx.strokeStyle = '#2b1d16';
+      ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      ctx.roundRect(bx - bw * 0.5, by - bh * 0.5, bw, bh, 11);
+      ctx.fill();
+      ctx.stroke();
+
+      // Tail
+      const tx = clamp(actor.x, bx - bw * 0.35, bx + bw * 0.35);
+      ctx.beginPath();
+      ctx.moveTo(tx - 5, by + bh * 0.5 - 1);
+      ctx.lineTo(tx, by + bh * 0.5 + 7);
+      ctx.lineTo(tx + 5, by + bh * 0.5 - 1);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      // Cover tail seam
+      ctx.fillStyle = b.owner === 'jesse' ? '#fff9ee' : '#fff0b8';
+      ctx.fillRect(tx - 4.5, by + bh * 0.5 - 3, 9, 3.2);
+
+      // Text
+      ctx.fillStyle = b.owner === 'jesse' && this.frustration > 60 ? '#a81c24' : '#2b1d16';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(b.text, bx, by + 0.5);
+      ctx.restore();
+    }
+  }
+
+  _drawScreenSplats(ctx) {
+    for (const s of this.screenSplats) {
+      const alpha = clamp(s.life / 1.1, 0, 1) * 0.86;
+      const x = s.nx * this.viewW;
+      const y = s.ny * this.viewH + s.drip * 0.65;
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.translate(x, y);
+
+      // Organic lumpy mud blob composed of smooth overlapping circles + outer ink
+      const lobes = [
+        [0, 0, s.r * 0.88],
+        [-s.r * 0.48, -s.r * 0.25, s.r * 0.45],
+        [s.r * 0.5, -s.r * 0.15, s.r * 0.42],
+        [s.r * 0.28, s.r * 0.44, s.r * 0.44],
+        [-s.r * 0.32, s.r * 0.4, s.r * 0.36],
+      ];
+
+      // Satellite flying mud droplets around splat
+      const drops = [
+        [Math.cos(s.seed) * s.r * 1.25, Math.sin(s.seed) * s.r * 1.15, s.r * 0.24],
+        [Math.cos(s.seed + 2.1) * s.r * 1.35, Math.sin(s.seed + 2.1) * s.r * 1.2, s.r * 0.19],
+        [Math.cos(s.seed + 4.3) * s.r * 1.18, Math.sin(s.seed + 4.3) * s.r * 1.3, s.r * 0.22],
+      ];
+
+      // Dark mud outline silhouette
+      ctx.fillStyle = '#331a0a';
+      for (const [lx, ly, lr] of lobes) {
+        ctx.beginPath();
+        ctx.arc(lx, ly, lr + 2.2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      // Smooth gravity drip outline
+      const dripLen = 10 + s.drip * 0.85;
+      ctx.beginPath();
+      ctx.roundRect(-5, s.r * 0.35, 10, dripLen + 2, 5);
+      ctx.fill();
+
+      // Main chocolate mud fill
+      ctx.fillStyle = '#63391c';
+      for (const [lx, ly, lr] of lobes) {
+        ctx.beginPath();
+        ctx.arc(lx, ly, lr, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.beginPath();
+      ctx.roundRect(-3.2, s.r * 0.35, 6.4, dripLen, 3.2);
+      ctx.fill();
+
+      // Satellite drops
+      ctx.strokeStyle = '#331a0a';
+      ctx.lineWidth = 1.6;
+      for (const [dx, dy, dr] of drops) {
+        ctx.beginPath();
+        ctx.arc(dx, dy, dr, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+
+      // Glossy wet mud sheen
+      ctx.fillStyle = 'rgba(232, 190, 146, 0.45)';
+      ctx.beginPath();
+      ctx.ellipse(-s.r * 0.24, -s.r * 0.28, s.r * 0.3, s.r * 0.15, -0.45, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.restore();
+    }
+  }
+
+  _drawJoystick(ctx) {
+    const j = this.joystick;
+    ctx.save();
+    // Outer ring
+    ctx.fillStyle = 'rgba(255, 249, 238, 0.2)';
+    ctx.strokeStyle = 'rgba(43, 29, 22, 0.45)';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(j.originX, j.originY, 46, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Inner thumb nub
+    ctx.fillStyle = 'rgba(255, 249, 238, 0.78)';
+    ctx.strokeStyle = '#2b1d16';
+    ctx.lineWidth = 2.8;
+    ctx.beginPath();
+    ctx.arc(j.currX, j.currY, 20, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+  }
+}
