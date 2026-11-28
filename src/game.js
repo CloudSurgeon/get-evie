@@ -278,7 +278,7 @@ export class GetEvieGame {
       mudLevel: 0.04,
       zoomieTimer: 0,
       zoomieCd: 0,
-      zoomieMaxCd: 2.8,
+      zoomieMaxCd: 2.2,
       shakeTimer: 0,
       shakeCd: 0,
       shakeMaxCd: 4.5,
@@ -478,8 +478,8 @@ export class GetEvieGame {
   _doEvieZoomie() {
     const e = this.evie;
     if (e.zoomieCd > 0 || e.wipedTimer > 0 || e.shakeTimer > 0) return false;
-    e.zoomieTimer = 0.44;
-    e.zoomieCd = e.zoomieMaxCd;
+    e.zoomieTimer = this.role === 'evie' ? 0.5 : 0.4;
+    e.zoomieCd = this.role === 'evie' ? e.zoomieMaxCd : 3.1;
     this.sfx.zoomie();
     this._addBubble('evie', pickRandom(EVIE_QUOTES.zoomie), 1.1);
     this._spawnBurst(e.x, e.y, '#c8f5ff', 10, 120);
@@ -507,7 +507,7 @@ export class GetEvieGame {
       this.stats.jesseSplashes += 1;
       this.jesse.mudLevel = clamp(this.jesse.mudLevel + 0.3, 0, 1);
       this.jesse.capPopTimer = 0.65;
-      this.jesse.stompTimer = 0.72;
+      this.jesse.stompTimer = 0.78;
       this.shockTimer = 0.65;
       this._addFrustration(13.5 + mudSpent * 16, true);
       if (this.role === 'evie') {
@@ -533,8 +533,8 @@ export class GetEvieGame {
   _doJesseLunge() {
     const j = this.jesse;
     if (j.lungeCd > 0 || j.stompTimer > 0) return false;
-    j.lungeTimer = 0.34;
-    j.lungeCd = j.lungeMaxCd;
+    j.lungeTimer = this.role === 'evie' ? 0.28 : 0.34;
+    j.lungeCd = this.role === 'evie' ? 3.6 : j.lungeMaxCd;
     j.lungeHitDone = false;
 
     const len = Math.hypot(j.facingX, j.facingY) || 1;
@@ -742,8 +742,9 @@ export class GetEvieGame {
   _moveEvie(dt, ix, iy) {
     const e = this.evie;
     if (e.wipedTimer > 0 || e.shakeTimer > 0) {
-      e.vx *= 0.82;
-      e.vy *= 0.82;
+      const drag = e.wipedTimer > 0 ? 0.91 : 0.8;
+      e.vx *= drag;
+      e.vy *= drag;
       e.speed = Math.hypot(e.vx, e.vy);
       e.x += e.vx * dt;
       e.y += e.vy * dt;
@@ -751,9 +752,9 @@ export class GetEvieGame {
       return;
     }
 
-    let maxSpeed = 166;
-    if (e.zoomieTimer > 0) maxSpeed = 320;
-    else if (e.turboTimer > 0) maxSpeed = 238;
+    let maxSpeed = 184;
+    if (e.zoomieTimer > 0) maxSpeed = 360;
+    else if (e.turboTimer > 0) maxSpeed = 252;
 
     // Keep moving forward during zoomie dash even if player lifts finger
     if (e.zoomieTimer > 0 && Math.hypot(ix, iy) < 0.15) {
@@ -764,7 +765,7 @@ export class GetEvieGame {
 
     const targetVx = ix * maxSpeed;
     const targetVy = iy * maxSpeed;
-    const accel = 13;
+    const accel = 16;
     e.vx += (targetVx - e.vx) * Math.min(1, accel * dt);
     e.vy += (targetVy - e.vy) * Math.min(1, accel * dt);
     e.speed = Math.hypot(e.vx, e.vy);
@@ -809,27 +810,31 @@ export class GetEvieGame {
     }
 
     if (j.lungeTimer > 0) {
-      const lungeSpeed = 315;
+      const lungeSpeed = this.role === 'evie' ? 255 : 315;
       j.vx = j.lungeDirX * lungeSpeed;
       j.vy = j.lungeDirY * lungeSpeed;
       j.speed = lungeSpeed;
       j.x += j.vx * dt;
       j.y += j.vy * dt;
       this._resolveCollisions(j);
+      // Give AI Jesse a brief catch-his-breath beat if he finishes a whiffed lunge
+      if (this.role === 'evie' && j.lungeTimer <= dt && !j.lungeHitDone) {
+        j.stompTimer = Math.max(j.stompTimer, 0.32);
+      }
       return;
     }
 
-    let maxSpeed = 158;
-    if (j.boostTimer > 0) maxSpeed = 212;
+    let maxSpeed = 160;
+    if (j.boostTimer > 0) maxSpeed = 214;
     else if (this.role === 'evie') {
-      // AI Jesse scales up slightly with desperation!
-      maxSpeed = 136 + (this.frustration / 100) * 28;
+      // AI Jesse is noticeably slower than nimble Evie, ramping gently with frustration
+      maxSpeed = 116 + (this.frustration / 100) * 22;
     }
 
     const targetVx = ix * maxSpeed;
     const targetVy = iy * maxSpeed;
-    j.vx += (targetVx - j.vx) * Math.min(1, 11 * dt);
-    j.vy += (targetVy - j.vy) * Math.min(1, 11 * dt);
+    j.vx += (targetVx - j.vx) * Math.min(1, 10 * dt);
+    j.vy += (targetVy - j.vy) * Math.min(1, 10 * dt);
     j.speed = Math.hypot(j.vx, j.vy);
 
     if (j.speed > 14) {
@@ -864,9 +869,9 @@ export class GetEvieGame {
     const j = this.jesse;
     const e = this.evie;
 
-    // Predict slightly ahead of Evie
+    // Gentle lead so quick jukes around benches/trees actually shake Jesse!
     const dToEvie = dist(j.x, j.y, e.x, e.y);
-    const lead = clamp(dToEvie / 260, 0, 0.38);
+    const lead = clamp(dToEvie / 420, 0, 0.16);
     let tx = e.x + e.vx * lead;
     let ty = e.y + e.vy * lead;
 
@@ -882,8 +887,8 @@ export class GetEvieGame {
     const { ix, iy } = this._steerWithAvoidance(j, tx, ty);
     this._moveJesse(dt, ix, iy);
 
-    // AI Towel Lunge when close & Evie is not immune
-    if (dToEvie < 82 && dToEvie > 26 && j.lungeCd <= 0 && j.stompTimer <= 0 && e.wipeImmunity <= 0 && e.wipedTimer <= 0) {
+    // AI Towel Lunge only when close & Evie is not immune
+    if (dToEvie < 68 && dToEvie > 26 && j.lungeCd <= 0 && j.stompTimer <= 0 && e.wipeImmunity <= 0 && e.wipedTimer <= 0) {
       const dx = e.x - j.x;
       const dy = e.y - j.y;
       const l = Math.hypot(dx, dy) || 1;
@@ -997,8 +1002,8 @@ export class GetEvieGame {
       iy /= len;
     }
 
-    // Slightly slower base AI Evie speed so human Jesse has fair, thrilling chases
-    this._moveEvie(dt, ix * 0.88, iy * 0.88);
+    // Keep AI Evie lively but fair against human Jesse
+    this._moveEvie(dt, ix * 0.81, iy * 0.81);
   }
 
   _steerWithAvoidance(actor, tx, ty) {
@@ -1241,14 +1246,19 @@ export class GetEvieGame {
       const relief = 7.5 + mudCleaned * 18;
       this.frustration = clamp(this.frustration - relief, 0, 100);
 
-      e.wipedTimer = 0.85;
-      e.wipeImmunity = 1.7;
-      // Playful bounce apart so Evie can dash off afterward
+      e.wipedTimer = this.role === 'evie' ? 0.38 : 0.85;
+      e.wipeImmunity = 2.2;
+      if (this.role === 'evie') {
+        // AI Jesse briefly pauses waving the towel so Evie can dart cleanly away
+        j.stompTimer = Math.max(j.stompTimer, 0.55);
+      }
+      // Playful spring-away hop so Evie immediately opens up distance
       const dx = e.x - j.x;
       const dy = e.y - j.y;
       const l = Math.hypot(dx, dy) || 1;
-      e.vx = (dx / l) * 195;
-      e.vy = (dy / l) * 195;
+      const hopSpeed = this.role === 'evie' ? 310 : 210;
+      e.vx = (dx / l) * hopSpeed;
+      e.vy = (dy / l) * hopSpeed;
 
       this.sfx.wipeClean();
       this._spawnBurst(e.x, e.y, '#9ef0ff', 16, 130);
