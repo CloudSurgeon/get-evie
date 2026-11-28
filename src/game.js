@@ -268,7 +268,7 @@ export class GetEvieGame {
   _resetEntities() {
     this.evie = {
       x: 210,
-      y: 446,
+      y: 518,
       vx: 0,
       vy: 0,
       facingX: 1,
@@ -278,7 +278,7 @@ export class GetEvieGame {
       mudLevel: 0.04,
       zoomieTimer: 0,
       zoomieCd: 0,
-      zoomieMaxCd: 2.2,
+      zoomieMaxCd: 1.8,
       shakeTimer: 0,
       shakeCd: 0,
       shakeMaxCd: 4.5,
@@ -291,7 +291,7 @@ export class GetEvieGame {
 
     this.jesse = {
       x: 210,
-      y: 196,
+      y: 146,
       vx: 0,
       vy: 0,
       facingX: 1,
@@ -301,12 +301,12 @@ export class GetEvieGame {
       mudLevel: 0,
       lungeTimer: 0,
       lungeCd: 0,
-      lungeMaxCd: 2.1,
+      lungeMaxCd: 2.0,
       lungeDirX: 0,
       lungeDirY: 1,
       lungeHitDone: false,
       treatCd: 0,
-      treatMaxCd: 5.8,
+      treatMaxCd: 5.5,
       capPopTimer: 0,
       stompTimer: 0,
       boostTimer: 0,
@@ -394,18 +394,30 @@ export class GetEvieGame {
     this.canvas.addEventListener('pointermove', (e) => {
       if (!this.joystick.active || e.pointerId !== this.joystick.pointerId) return;
       const pt = toLocal(e.clientX, e.clientY);
-      const maxR = 46;
-      const rx = pt.x - this.joystick.originX;
-      const ry = pt.y - this.joystick.originY;
-      const d = Math.hypot(rx, ry);
-      const clamped = Math.min(d, maxR);
+      const maxR = 32;
+      let rx = pt.x - this.joystick.originX;
+      let ry = pt.y - this.joystick.originY;
+      let d = Math.hypot(rx, ry);
+
+      // Dynamically follow thumb past maxR so reversing direction to juke Jesse is instant!
+      if (d > maxR) {
+        const nx = rx / d;
+        const ny = ry / d;
+        this.joystick.originX = pt.x - nx * maxR;
+        this.joystick.originY = pt.y - ny * maxR;
+        rx = pt.x - this.joystick.originX;
+        ry = pt.y - this.joystick.originY;
+        d = maxR;
+      }
+
       const nx = d > 1 ? rx / d : 0;
       const ny = d > 1 ? ry / d : 0;
+      this.joystick.currX = this.joystick.originX + nx * d;
+      this.joystick.currY = this.joystick.originY + ny * d;
 
-      this.joystick.currX = this.joystick.originX + nx * clamped;
-      this.joystick.currY = this.joystick.originY + ny * clamped;
-      if (d > 5) {
-        const mag = clamp(d / maxR, 0, 1);
+      if (d > 4) {
+        // Hit 100% full speed after just 16px of thumb movement (never sluggish!)
+        const mag = clamp((d - 4) / 14, 0.55, 1);
         this.joystick.dx = nx * mag;
         this.joystick.dy = ny * mag;
         if (!this.hasMovedOnce) {
@@ -478,8 +490,8 @@ export class GetEvieGame {
   _doEvieZoomie() {
     const e = this.evie;
     if (e.zoomieCd > 0 || e.wipedTimer > 0 || e.shakeTimer > 0) return false;
-    e.zoomieTimer = this.role === 'evie' ? 0.5 : 0.4;
-    e.zoomieCd = this.role === 'evie' ? e.zoomieMaxCd : 3.1;
+    e.zoomieTimer = this.role === 'evie' ? 0.55 : 0.38;
+    e.zoomieCd = this.role === 'evie' ? e.zoomieMaxCd : 3.4;
     this.sfx.zoomie();
     this._addBubble('evie', pickRandom(EVIE_QUOTES.zoomie), 1.1);
     this._spawnBurst(e.x, e.y, '#c8f5ff', 10, 120);
@@ -533,8 +545,8 @@ export class GetEvieGame {
   _doJesseLunge() {
     const j = this.jesse;
     if (j.lungeCd > 0 || j.stompTimer > 0) return false;
-    j.lungeTimer = this.role === 'evie' ? 0.28 : 0.34;
-    j.lungeCd = this.role === 'evie' ? 3.6 : j.lungeMaxCd;
+    j.lungeTimer = this.role === 'evie' ? 0.25 : 0.34;
+    j.lungeCd = this.role === 'evie' ? 4.4 : j.lungeMaxCd;
     j.lungeHitDone = false;
 
     const len = Math.hypot(j.facingX, j.facingY) || 1;
@@ -752,9 +764,9 @@ export class GetEvieGame {
       return;
     }
 
-    let maxSpeed = 184;
-    if (e.zoomieTimer > 0) maxSpeed = 360;
-    else if (e.turboTimer > 0) maxSpeed = 252;
+    let maxSpeed = 206;
+    if (e.zoomieTimer > 0) maxSpeed = 400;
+    else if (e.turboTimer > 0) maxSpeed = 275;
 
     // Keep moving forward during zoomie dash even if player lifts finger
     if (e.zoomieTimer > 0 && Math.hypot(ix, iy) < 0.15) {
@@ -765,7 +777,7 @@ export class GetEvieGame {
 
     const targetVx = ix * maxSpeed;
     const targetVy = iy * maxSpeed;
-    const accel = 16;
+    const accel = 22;
     e.vx += (targetVx - e.vx) * Math.min(1, accel * dt);
     e.vy += (targetVy - e.vy) * Math.min(1, accel * dt);
     e.speed = Math.hypot(e.vx, e.vy);
@@ -810,31 +822,38 @@ export class GetEvieGame {
     }
 
     if (j.lungeTimer > 0) {
-      const lungeSpeed = this.role === 'evie' ? 255 : 315;
+      const lungeSpeed = this.role === 'evie' ? 225 : 320;
       j.vx = j.lungeDirX * lungeSpeed;
       j.vy = j.lungeDirY * lungeSpeed;
       j.speed = lungeSpeed;
       j.x += j.vx * dt;
       j.y += j.vy * dt;
       this._resolveCollisions(j);
-      // Give AI Jesse a brief catch-his-breath beat if he finishes a whiffed lunge
+      // Give AI Jesse a comical catch-his-breath beat if he finishes a whiffed lunge
       if (this.role === 'evie' && j.lungeTimer <= dt && !j.lungeHitDone) {
-        j.stompTimer = Math.max(j.stompTimer, 0.32);
+        j.stompTimer = Math.max(j.stompTimer, 0.45);
       }
       return;
     }
 
-    let maxSpeed = 160;
-    if (j.boostTimer > 0) maxSpeed = 214;
+    let maxSpeed = 168;
+    if (j.boostTimer > 0) maxSpeed = 220;
     else if (this.role === 'evie') {
-      // AI Jesse is noticeably slower than nimble Evie, ramping gently with frustration
-      maxSpeed = 116 + (this.frustration / 100) * 22;
+      // Human dog-dad jogging in sneakers vs zoomie Labradoodle — Evie can easily open space!
+      maxSpeed = 94 + (this.frustration / 100) * 18;
+      // AI Jesse slips and slows down when slogging through mud puddles!
+      for (const p of this.puddles) {
+        if (dist(j.x, j.y, p.x, p.y) < p.radius * 0.92) {
+          maxSpeed *= 0.6;
+          break;
+        }
+      }
     }
 
     const targetVx = ix * maxSpeed;
     const targetVy = iy * maxSpeed;
-    j.vx += (targetVx - j.vx) * Math.min(1, 10 * dt);
-    j.vy += (targetVy - j.vy) * Math.min(1, 10 * dt);
+    j.vx += (targetVx - j.vx) * Math.min(1, 8.5 * dt);
+    j.vy += (targetVy - j.vy) * Math.min(1, 8.5 * dt);
     j.speed = Math.hypot(j.vx, j.vy);
 
     if (j.speed > 14) {
@@ -869,11 +888,10 @@ export class GetEvieGame {
     const j = this.jesse;
     const e = this.evie;
 
-    // Gentle lead so quick jukes around benches/trees actually shake Jesse!
+    // Chase Evie directly without psychic corner-cutting so jukes really work!
     const dToEvie = dist(j.x, j.y, e.x, e.y);
-    const lead = clamp(dToEvie / 420, 0, 0.16);
-    let tx = e.x + e.vx * lead;
-    let ty = e.y + e.vy * lead;
+    let tx = e.x;
+    let ty = e.y;
 
     // Occasionally intercept tennis ball if very close
     for (const pk of this.pickups) {
@@ -887,8 +905,8 @@ export class GetEvieGame {
     const { ix, iy } = this._steerWithAvoidance(j, tx, ty);
     this._moveJesse(dt, ix, iy);
 
-    // AI Towel Lunge only when close & Evie is not immune
-    if (dToEvie < 68 && dToEvie > 26 && j.lungeCd <= 0 && j.stompTimer <= 0 && e.wipeImmunity <= 0 && e.wipedTimer <= 0) {
+    // AI Towel Lunge only when very close & Evie is not immune
+    if (dToEvie < 60 && dToEvie > 26 && j.lungeCd <= 0 && j.stompTimer <= 0 && e.wipeImmunity <= 0 && e.wipedTimer <= 0) {
       const dx = e.x - j.x;
       const dy = e.y - j.y;
       const l = Math.hypot(dx, dy) || 1;
@@ -1002,8 +1020,8 @@ export class GetEvieGame {
       iy /= len;
     }
 
-    // Keep AI Evie lively but fair against human Jesse
-    this._moveEvie(dt, ix * 0.81, iy * 0.81);
+    // Keep AI Evie lively (~150px/s) and fair against human Jesse (168px/s)
+    this._moveEvie(dt, ix * 0.73, iy * 0.73);
   }
 
   _steerWithAvoidance(actor, tx, ty) {
@@ -1808,7 +1826,7 @@ export class GetEvieGame {
     ctx.strokeStyle = 'rgba(43, 29, 22, 0.45)';
     ctx.lineWidth = 3;
     ctx.beginPath();
-    ctx.arc(j.originX, j.originY, 46, 0, Math.PI * 2);
+    ctx.arc(j.originX, j.originY, 36, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
 
@@ -1817,7 +1835,7 @@ export class GetEvieGame {
     ctx.strokeStyle = '#2b1d16';
     ctx.lineWidth = 2.8;
     ctx.beginPath();
-    ctx.arc(j.currX, j.currY, 20, 0, Math.PI * 2);
+    ctx.arc(j.currX, j.currY, 17, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
     ctx.restore();
