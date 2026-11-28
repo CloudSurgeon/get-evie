@@ -15,10 +15,38 @@ import {
   drawTreeCanopy,
   drawPickups,
   drawRainClouds,
-} from './park.js?v=4';
-import { drawEvie, drawJesse } from './characters.js';
+} from './park.js?v=5';
+import { drawEvie, drawJesse } from './characters.js?v=5';
 
 const ROUND_DURATION = 60;
+
+const LEVEL_NAMES = [
+  'Sunny Meadow',
+  'Rainy Dog Park',
+  'Mudslide Madness',
+  'Zoomie Storm',
+  'Softball Dad Sprint',
+  'Maximum Dog-Dad',
+];
+
+export function getLevelConfig(level = 1) {
+  const lvl = Math.max(1, Math.floor(level));
+  const step = lvl - 1;
+  const name = LEVEL_NAMES[Math.min(step, LEVEL_NAMES.length - 1)];
+  return {
+    level: lvl,
+    name,
+    // Jesse gets noticeably faster each level while staying fair against nimble Evie (216px/s)!
+    jesseBaseSpeed: Math.min(164, 102 + step * 11),
+    jesseRageBonus: Math.min(28, 18 + step * 2),
+    jesseLungeSpeed: Math.min(295, 220 + step * 14),
+    jesseLungeCd: Math.max(2.7, 4.5 - step * 0.35),
+    jesseLungeRange: Math.min(76, 58 + step * 3.5),
+    // Playing as Jesse: AI Evie gets slightly cheekier & zippier each level too!
+    evieAiScale: Math.min(0.86, 0.72 + step * 0.03),
+    cloudInterval: Math.max(6.5, 11 - step * 0.8),
+  };
+}
 
 const JESSE_QUOTES = {
   low: [
@@ -47,7 +75,7 @@ const JESSE_QUOTES = {
     'HEY!! WATCH IT!!',
   ],
   tunnelBlocked: [
-    'Hey! I can\'t fit!',
+    "Hey! I can't fit!",
     'Not the tunnel!!',
     'Come back here!',
   ],
@@ -72,7 +100,7 @@ const EVIE_QUOTES = {
   mega: ['MEGA SPLASH!!', 'SWAMP DOODLE!', 'CANNONBALL!'],
   shake: ['SHAKE SHAKE!', 'MUD SHOWER!'],
   zoomie: ['ZOOMIES!!', 'NYOOOM!'],
-  tunnel: ['WHEEE!!', 'CAN\'T CATCH ME!'],
+  tunnel: ['WHEEE!!', "CAN'T CATCH ME!"],
   squirrel: ['SQUIRREL!!', 'GOTTA GO FAST!'],
 };
 
@@ -113,6 +141,8 @@ export class GetEvieGame {
 
     this.layout = createParkLayout();
     this.role = 'evie'; // 'evie' | 'jesse'
+    this.level = 1;
+    this.levelCfg = getLevelConfig(1);
     this.state = 'title'; // 'title' | 'playing' | 'paused' | 'meltdown' | 'ended'
 
     this.time = 0;
@@ -129,6 +159,7 @@ export class GetEvieGame {
       towelWipes: 0,
       treatsTossed: 0,
       jesseSplashes: 0,
+      pegGrabs: 0,
     };
 
     // Viewport mapping (camera viewport 420x740 -> canvas pixels)
@@ -213,8 +244,10 @@ export class GetEvieGame {
     this.offsetY = (this.viewH - VIEW_H * this.scale) * 0.5;
   }
 
-  startRound(role) {
+  startRound(role, level = 1) {
     this.role = role;
+    this.level = Math.max(1, Math.floor(level));
+    this.levelCfg = getLevelConfig(this.level);
     this.state = 'playing';
     this.timeLeft = ROUND_DURATION;
     this.lastWholeSecond = ROUND_DURATION;
@@ -235,6 +268,7 @@ export class GetEvieGame {
       towelWipes: 0,
       treatsTossed: 0,
       jesseSplashes: 0,
+      pegGrabs: 0,
     };
 
     this.decals = [];
@@ -245,7 +279,7 @@ export class GetEvieGame {
     this.clouds = [];
     this.pickups = [];
     this.treats = [];
-    this.cloudSpawnTimer = 10;
+    this.cloudSpawnTimer = this.levelCfg.cloudInterval;
     this.pickupSpawnTimer = 8;
     this.aiTreatCooldown = 11;
     this.aiTargetPuddleId = null;
@@ -263,12 +297,21 @@ export class GetEvieGame {
     this.sfx.bark();
     this._addBubble(
       'jesse',
-      role === 'evie' ? 'Evie, stay out of the mud!' : 'Alright Evie, keep it clean!',
+      role === 'evie'
+        ? this.level === 1
+          ? 'Evie, stay out of the mud!'
+          : `Level ${this.level}! I'm warming up!`
+        : 'Alright Evie, keep it clean!',
       2.3
     );
-    if (role === 'evie') {
+    if (role === 'evie' && this.level === 1) {
       this._addBubble('evie', 'Use the 🐾 tunnels!', 2.2);
     }
+    this.callbacks.onBanner?.(
+      this.level === 1
+        ? `🌟 LEVEL 1: ${this.levelCfg.name}`
+        : `🔥 LEVEL ${this.level}: ${this.levelCfg.name} — ${role === 'evie' ? "Jesse's faster!" : "Evie's zoomier!"}`
+    );
   }
 
   pause() {
@@ -342,6 +385,8 @@ export class GetEvieGame {
       treatMaxCd: 5.2,
       capPopTimer: 0,
       stompTimer: 0,
+      pegTimer: 0,
+      pegCd: 0,
       boostTimer: 0,
       bootTimer: 0,
     };
@@ -625,9 +670,9 @@ export class GetEvieGame {
 
   _doJesseLunge() {
     const j = this.jesse;
-    if (j.lungeCd > 0 || j.stompTimer > 0) return false;
+    if (j.lungeCd > 0 || j.stompTimer > 0 || j.pegTimer > 0) return false;
     j.lungeTimer = this.role === 'evie' ? 0.24 : 0.34;
-    j.lungeCd = this.role === 'evie' ? 4.5 : j.lungeMaxCd;
+    j.lungeCd = this.role === 'evie' ? this.levelCfg.jesseLungeCd : j.lungeMaxCd;
     j.lungeHitDone = false;
 
     const len = Math.hypot(j.facingX, j.facingY) || 1;
@@ -637,6 +682,19 @@ export class GetEvieGame {
     this.sfx.towelLunge();
     this._spawnBurst(j.x, j.y, '#fff7e8', 8, 95);
     return true;
+  }
+
+  /** Jesse occasionally grabs his knee and yells "Ow my peg!" right after dashing! */
+  _triggerOwMyPeg() {
+    const j = this.jesse;
+    j.pegTimer = this.role === 'evie' ? 1.35 : 0.68;
+    j.pegCd = 6.5;
+    j.stompTimer = Math.max(j.stompTimer, j.pegTimer);
+    this.stats.pegGrabs += 1;
+    this.sfx.owMyPeg();
+    this._addBubble('jesse', 'Ow my peg!', 2.0);
+    this._addFloatingText(j.x, j.y - 36, '💢 OW MY PEG!', '#ff7660');
+    this._spawnBurst(j.x, j.y + 8, '#ff7660', 8, 70);
   }
 
   _doJesseTreatToss() {
@@ -799,12 +857,28 @@ export class GetEvieGame {
     e.turboTimer = Math.max(0, e.turboTimer - dt);
     e.treatDistractTimer = Math.max(0, e.treatDistractTimer - dt);
 
+    const lungeJustEnded = j.lungeTimer > 0 && j.lungeTimer <= dt;
     j.lungeTimer = Math.max(0, j.lungeTimer - dt);
     j.lungeCd = Math.max(0, j.lungeCd - dt);
     j.treatCd = Math.max(0, j.treatCd - dt);
     j.capPopTimer = Math.max(0, j.capPopTimer - dt);
     j.stompTimer = Math.max(0, j.stompTimer - dt);
+    j.pegTimer = Math.max(0, j.pegTimer - dt);
+    j.pegCd = Math.max(0, j.pegCd - dt);
     j.boostTimer = Math.max(0, j.boostTimer - dt);
+
+    // Occasionally after dashing, Jesse grabs his knee and yells "Ow my peg!"
+    if (lungeJustEnded) {
+      if (this.role === 'evie') {
+        if (j.pegCd <= 0 && Math.random() < 0.44) {
+          this._triggerOwMyPeg();
+        } else if (!j.lungeHitDone) {
+          j.stompTimer = Math.max(j.stompTimer, 0.52);
+        }
+      } else if (!j.lungeHitDone && j.pegCd <= 0 && Math.random() < 0.25) {
+        this._triggerOwMyPeg();
+      }
+    }
   }
 
   _getPlayerInputVector() {
@@ -943,25 +1017,22 @@ export class GetEvieGame {
     }
 
     if (j.lungeTimer > 0) {
-      const lungeSpeed = this.role === 'evie' ? 220 : 340;
+      const lungeSpeed = this.role === 'evie' ? this.levelCfg.jesseLungeSpeed : 340;
       j.vx = j.lungeDirX * lungeSpeed;
       j.vy = j.lungeDirY * lungeSpeed;
       j.speed = lungeSpeed;
       j.x += j.vx * dt;
       j.y += j.vy * dt;
       this._resolveCollisions(j, true);
-      if (this.role === 'evie' && j.lungeTimer <= dt && !j.lungeHitDone) {
-        j.stompTimer = Math.max(j.stompTimer, 0.55);
-      }
       return;
     }
 
     let maxSpeed = 186;
     if (j.boostTimer > 0) maxSpeed = 242;
     else if (this.role === 'evie') {
-      // Jogging dog-dad vs zoomie Labradoodle — Evie genuinely leaves Jesse in the dust!
-      maxSpeed = 104 + (this.frustration / 100) * 20;
-      // Jesse slips & slows WAY down when running through mud puddles!
+      // Jesse gets faster each level while staying fun to outmaneuver with tunnels & mud!
+      maxSpeed = this.levelCfg.jesseBaseSpeed + (this.frustration / 100) * this.levelCfg.jesseRageBonus;
+      // Jesse slips & slows down when running through mud puddles!
       for (const p of this.puddles) {
         if (dist(j.x, j.y, p.x, p.y) < p.radius * 0.94) {
           maxSpeed *= 0.48;
@@ -1025,8 +1096,16 @@ export class GetEvieGame {
     const { ix, iy } = this._steerWithAvoidance(j, tx, ty, true);
     this._moveJesse(dt, ix, iy);
 
-    // AI Towel Lunge only when very close & Evie isn't immune
-    if (dToEvie < 58 && dToEvie > 26 && j.lungeCd <= 0 && j.stompTimer <= 0 && e.wipeImmunity <= 0 && e.wipedTimer <= 0) {
+    // AI Towel Lunge range & cooldown tighten slightly each level
+    if (
+      dToEvie < this.levelCfg.jesseLungeRange &&
+      dToEvie > 26 &&
+      j.lungeCd <= 0 &&
+      j.stompTimer <= 0 &&
+      j.pegTimer <= 0 &&
+      e.wipeImmunity <= 0 &&
+      e.wipedTimer <= 0
+    ) {
       const dx = e.x - j.x;
       const dy = e.y - j.y;
       const l = Math.hypot(dx, dy) || 1;
@@ -1138,8 +1217,9 @@ export class GetEvieGame {
       iy /= len;
     }
 
-    // Keep AI Evie lively (~158px/s) and totally catchable by human Jesse (186px/s + 340 lunge!)
-    this._moveEvie(dt, ix * 0.73, iy * 0.73);
+    // Scale AI Evie gently with level when player plays as Jesse
+    const aiScale = this.levelCfg.evieAiScale;
+    this._moveEvie(dt, ix * aiScale, iy * aiScale);
   }
 
   _steerWithAvoidance(actor, tx, ty, blockTunnels = false) {
@@ -1715,6 +1795,8 @@ export class GetEvieGame {
 
     this.callbacks.onRoundEnd?.({
       role: this.role,
+      level: this.level,
+      levelName: this.levelCfg.name,
       playerWon,
       isMeltdown,
       score: finalScore,

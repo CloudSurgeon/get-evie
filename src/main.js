@@ -1,6 +1,6 @@
-import { SoundFX } from './audio.js';
-import { GetEvieGame, getFrustrationStage } from './game.js?v=4';
-import { drawJessePortrait, drawEviePreview, drawJessePreview } from './characters.js';
+import { SoundFX } from './audio.js?v=5';
+import { GetEvieGame, getFrustrationStage } from './game.js?v=5';
+import { drawJessePortrait, drawEviePreview, drawJessePreview } from './characters.js?v=5';
 
 const $ = (id) => document.getElementById(id);
 
@@ -24,6 +24,7 @@ const els = {
   frustrationBar: $('frustration-progressbar'),
   frustrationFill: $('frustration-fill'),
   hudEvieMud: $('hud-evie-mud'),
+  hudLevelChip: $('hud-level-chip'),
   hudRoleChip: $('hud-role-chip'),
   eventBanner: $('event-banner'),
   dragHint: $('drag-hint'),
@@ -77,11 +78,12 @@ const els = {
 
 const sfx = new SoundFX();
 let selectedRole = 'evie';
+let currentLevel = 1;
 let lastResult = null;
 let bannerTimeout = null;
 let toastTimeout = null;
 
-// High score helpers
+// High score & highest level helpers
 function loadBest(role) {
   try {
     const raw = localStorage.getItem(`getEvie_best_${role}`);
@@ -91,24 +93,47 @@ function loadBest(role) {
   }
 }
 
-function saveBest(role, score) {
-  const prev = loadBest(role);
-  if (score > prev) {
+function loadBestLevel(role) {
+  try {
+    const raw = localStorage.getItem(`getEvie_bestLvl_${role}`);
+    return raw ? parseInt(raw, 10) || 0 : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function saveBest(role, score, levelCleared) {
+  let newRecord = false;
+  const prevScore = loadBest(role);
+  if (score > prevScore) {
     try {
       localStorage.setItem(`getEvie_best_${role}`, String(score));
     } catch {
       // ignore storage errors
     }
-    return true;
+    newRecord = true;
   }
-  return false;
+  if (levelCleared > loadBestLevel(role)) {
+    try {
+      localStorage.setItem(`getEvie_bestLvl_${role}`, String(levelCleared));
+    } catch {
+      // ignore storage errors
+    }
+    newRecord = true;
+  }
+  return newRecord;
 }
 
 function refreshBestTags() {
-  const bestE = loadBest('evie');
-  const bestJ = loadBest('jesse');
-  els.bestEvieTag.textContent = bestE > 0 ? `Best: ${bestE}` : 'Best: —';
-  els.bestJesseTag.textContent = bestJ > 0 ? `Best: ${bestJ}` : 'Best: —';
+  const formatTag = (role) => {
+    const lvl = loadBestLevel(role);
+    const sc = loadBest(role);
+    if (lvl > 0) return `Lvl ${lvl} · ${sc}`;
+    if (sc > 0) return `Best: ${sc}`;
+    return 'Best: —';
+  };
+  els.bestEvieTag.textContent = formatTag('evie');
+  els.bestJesseTag.textContent = formatTag('jesse');
 }
 
 function refreshMuteIcons() {
@@ -123,7 +148,7 @@ function showBanner(text) {
   clearTimeout(bannerTimeout);
   bannerTimeout = setTimeout(() => {
     els.eventBanner.classList.add('hidden');
-  }, 2400);
+  }, 2600);
 }
 
 function showToast(text) {
@@ -136,11 +161,12 @@ function showToast(text) {
 }
 
 // Configure role-specific labels & styling
-function configureRoleUI(role) {
+function configureRoleUI(role, level) {
   const isJesse = role === 'jesse';
 
   els.hudScoreLabel.textContent = isJesse ? 'CLEAN' : 'MESS';
-  els.hudRoleChip.textContent = isJesse ? 'PLAYING JESSE' : 'PLAYING EVIE';
+  els.hudLevelChip.textContent = `LVL ${level}`;
+  els.hudRoleChip.textContent = isJesse ? 'JESSE' : 'EVIE';
   els.hudRoleChip.classList.toggle('is-jesse', isJesse);
   els.meterTitle.textContent = isJesse ? 'KEEP COOL (<100%)' : "JESSE'S FRUSTRATION";
 
@@ -178,12 +204,13 @@ const game = new GetEvieGame(els.gameCanvas, sfx, {
   onRoundEnd: (res) => showResultScreen(res),
 });
 
-function startNewRound(role) {
+function startNewRound(role, level = 1) {
   sfx.unlock();
   sfx.buttonTap();
   selectedRole = role;
+  currentLevel = Math.max(1, level);
   selectRole(role);
-  configureRoleUI(role);
+  configureRoleUI(role, currentLevel);
 
   els.titleScreen.classList.add('hidden');
   els.pauseScreen.classList.add('hidden');
@@ -193,11 +220,12 @@ function startNewRound(role) {
   els.dragHint.classList.remove('hidden');
   els.eventBanner.classList.add('hidden');
 
-  game.startRound(role);
+  game.startRound(role, currentLevel);
 }
 
 function showTitleMenu() {
   sfx.buttonTap();
+  currentLevel = 1;
   refreshBestTags();
   els.hud.classList.add('hidden');
   els.actionControls.classList.add('hidden');
@@ -210,28 +238,31 @@ function showTitleMenu() {
 
 function showResultScreen(res) {
   lastResult = res;
-  const isNewBest = saveBest(res.role, res.score);
+  const isNewBest = saveBest(res.role, res.score, res.playerWon ? res.level : 0);
   refreshBestTags();
 
   els.actionControls.classList.add('hidden');
   els.dragHint.classList.add('hidden');
 
-  // Headline & kicker
+  // Headline & kicker with Level info!
   if (res.role === 'evie') {
     if (res.isMeltdown) {
-      els.resultKicker.textContent = `100% MELTDOWN · ${res.timeRemaining}s LEFT!`;
+      els.resultKicker.textContent = `LVL ${res.level} CLEARED · ${res.timeRemaining}s LEFT!`;
       els.resultKicker.classList.remove('clean-win');
       els.resultTitle.textContent = 'EVIE WINS! 🐾💦';
-      els.resultQuote.textContent = '"EVEREST!! YOU\'RE RIDING IN THE TRUNK!!"';
+      els.resultQuote.textContent =
+        res.stats.pegGrabs > 0
+          ? '"OW MY PEG!! AND YOU\'RE RIDING IN THE TRUNK!!"'
+          : '"EVEREST!! YOU\'RE RIDING IN THE TRUNK!!"';
     } else {
-      els.resultKicker.textContent = 'TIME UP · JESSE HELD IT TOGETHER';
+      els.resultKicker.textContent = `LVL ${res.level} (${res.levelName}) · TIME UP`;
       els.resultKicker.classList.add('clean-win');
       els.resultTitle.textContent = 'SO CLOSE, EVIE!';
       els.resultQuote.textContent = '"Phew... I still need three towels though."';
     }
   } else {
     if (res.playerWon) {
-      els.resultKicker.textContent = `SURVIVED 60s · ${res.frustration}% RAGE`;
+      els.resultKicker.textContent = `LVL ${res.level} CLEARED · ${res.frustration}% RAGE`;
       els.resultKicker.classList.add('clean-win');
       els.resultTitle.textContent = 'JESSE WINS! 🧺✨';
       els.resultQuote.textContent =
@@ -239,10 +270,10 @@ function showResultScreen(res) {
           ? '"Look at that — barely a speck of mud! Good girl, Evie!"'
           : '"Made it!! Now nobody touch the car seats!"';
     } else {
-      els.resultKicker.textContent = '100% FULL MELTDOWN!';
+      els.resultKicker.textContent = `LVL ${res.level} · 100% MELTDOWN!`;
       els.resultKicker.classList.remove('clean-win');
       els.resultTitle.textContent = 'EVIE GOTCHA! 🌋🐾';
-      els.resultQuote.textContent = '"HOW IS THERE MUD ON MY HAT?!"';
+      els.resultQuote.textContent = '"OW MY PEG!! HOW IS THERE MUD ON MY HAT?!"';
     }
   }
 
@@ -259,6 +290,13 @@ function showResultScreen(res) {
     els.statSpecialLabel.textContent = 'Towel Wipes';
   }
 
+  // Primary CTA advances to Next Level on win, or retries current level on loss!
+  if (res.playerWon) {
+    els.btnPlayAgain.textContent = `LEVEL ${res.level + 1} →`;
+  } else {
+    els.btnPlayAgain.textContent = `RETRY LVL ${res.level}`;
+  }
+
   els.newRecordBanner.classList.toggle('hidden', !isNewBest || res.score <= 0);
   els.btnSwitchRole.textContent = res.role === 'evie' ? 'PLAY AS JESSE' : 'PLAY AS EVIE';
   els.resultScreen.classList.remove('hidden');
@@ -272,16 +310,17 @@ async function shareScoreWithJesse() {
   const outcome =
     r.role === 'evie'
       ? r.isMeltdown
-        ? `drove Jesse to 100% FULL MELTDOWN with ${r.timeRemaining}s to spare! 🌋`
-        : `pushed Jesse to ${r.peakFrustration}% frustration!`
+        ? `beat Level ${r.level} (${r.levelName}) — 100% MELTDOWN with ${r.timeRemaining}s left! 🌋`
+        : `pushed Jesse to ${r.peakFrustration}% frustration on Level ${r.level}!`
       : r.playerWon
-        ? `survived 60s of muddy chaos at ${r.frustration}% rage! 🧺`
-        : `hit 100% FULL MELTDOWN against Evie! 🌋`;
+        ? `survived Level ${r.level} (${r.levelName}) at ${r.frustration}% rage! 🧺`
+        : `hit 100% FULL MELTDOWN on Level ${r.level}! 🌋`;
 
+  const pegNote = r.stats.pegGrabs > 0 ? ` | "Ow my peg!": ${r.stats.pegGrabs}x` : '';
   const shareText = [
     `🐾 GET EVIE! — Muddy Park Chaos`,
     `Playing as ${roleName}, I ${outcome}`,
-    `Rank: ${r.rank} | Score: ${r.score} | Puddles: ${r.stats.puddlesHit}`,
+    `Rank: ${r.rank} | Score: ${r.score} | Puddles: ${r.stats.puddlesHit}${pegNote}`,
     `Think you can beat it? ${window.location.href}`,
   ].join('\n');
 
@@ -318,7 +357,7 @@ els.pickJesse.addEventListener('click', () => {
   selectRole('jesse');
 });
 
-els.btnStartGame.addEventListener('click', () => startNewRound(selectedRole));
+els.btnStartGame.addEventListener('click', () => startNewRound(selectedRole, 1));
 
 const toggleMute = () => {
   sfx.unlock();
@@ -342,11 +381,14 @@ els.btnResume.addEventListener('click', () => {
   game.resume();
 });
 
-els.btnRestartPause.addEventListener('click', () => startNewRound(game.role));
+els.btnRestartPause.addEventListener('click', () => startNewRound(game.role, currentLevel));
 els.btnMenuPause.addEventListener('click', showTitleMenu);
 
-els.btnPlayAgain.addEventListener('click', () => startNewRound(game.role));
-els.btnSwitchRole.addEventListener('click', () => startNewRound(game.role === 'evie' ? 'jesse' : 'evie'));
+els.btnPlayAgain.addEventListener('click', () => {
+  const nextLvl = lastResult && lastResult.playerWon ? currentLevel + 1 : currentLevel;
+  startNewRound(game.role, nextLvl);
+});
+els.btnSwitchRole.addEventListener('click', () => startNewRound(game.role === 'evie' ? 'jesse' : 'evie', 1));
 els.btnBackMenu.addEventListener('click', showTitleMenu);
 els.btnShareScore.addEventListener('click', shareScoreWithJesse);
 
@@ -387,10 +429,11 @@ function updateHUD() {
   els.frustrationBar.setAttribute('aria-valuenow', String(pct));
   els.hudEvieMud.textContent = `${Math.round(game.evie.mudLevel * 100)}%`;
 
-  // Update Jesse's Portrait stage badge & jitter class
+  // Update Jesse's Portrait stage badge & jitter class (or "OW MY PEG!" while clutching knee!)
   const stage = getFrustrationStage(game.frustration / 100);
-  els.stageTag.textContent = stage.label;
-  els.portraitWrap.classList.toggle('stage-heated', stage.index === 2);
+  const isPeg = game.jesse.pegTimer > 0;
+  els.stageTag.textContent = isPeg ? 'OW MY PEG!' : stage.label;
+  els.portraitWrap.classList.toggle('stage-heated', stage.index === 2 || isPeg);
   els.portraitWrap.classList.toggle('stage-boiling', stage.index === 3);
   els.portraitWrap.classList.toggle('stage-meltdown', stage.index === 4 || game.state === 'meltdown');
 
@@ -402,7 +445,8 @@ function updateHUD() {
     game.jesse.mudLevel,
     game.time,
     game.shockTimer,
-    game.state === 'meltdown' || game.frustration >= 100
+    game.state === 'meltdown' || game.frustration >= 100,
+    isPeg
   );
 
   // Update action button radial cooldown rings
@@ -429,7 +473,6 @@ function frame(ts) {
   } else if (game.state === 'playing' || game.state === 'meltdown') {
     updateHUD();
   } else if (game.state === 'ended' && lastResult) {
-    // Keep Jesse's final reaction alive & animated on the result card!
     drawJessePortrait(
       resultPortraitCtx,
       els.resultPortraitCanvas.width,
@@ -437,7 +480,8 @@ function frame(ts) {
       lastResult.jesseMud / 100,
       game.time,
       0,
-      lastResult.isMeltdown
+      lastResult.isMeltdown,
+      false
     );
   }
 

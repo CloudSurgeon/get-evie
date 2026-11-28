@@ -251,6 +251,38 @@ export class SoundFX {
     }
   }
 
+  /** Comical cartoon knee-twang + ouch for Jesse's "Ow my peg!" */
+  owMyPeg() {
+    if (!this._canPlay()) return;
+    const t = this.ctx.currentTime;
+
+    // Quick knee spring twang
+    const twang = this.ctx.createOscillator();
+    const tg = this.ctx.createGain();
+    twang.type = 'sawtooth';
+    twang.frequency.setValueAtTime(320, t);
+    twang.frequency.exponentialRampToValueAtTime(140, t + 0.09);
+    twang.frequency.exponentialRampToValueAtTime(240, t + 0.14);
+    tg.gain.setValueAtTime(0.09, t);
+    tg.gain.exponentialRampToValueAtTime(0.001, t + 0.16);
+    twang.connect(tg).connect(this.ctx.destination);
+    twang.start(t);
+    twang.stop(t + 0.18);
+
+    // Expressive cartoon "Owww!" pitch bend
+    const ouch = this.ctx.createOscillator();
+    const og = this.ctx.createGain();
+    ouch.type = 'triangle';
+    ouch.frequency.setValueAtTime(420, t + 0.08);
+    ouch.frequency.exponentialRampToValueAtTime(260, t + 0.34);
+    og.gain.setValueAtTime(0.001, t + 0.08);
+    og.gain.linearRampToValueAtTime(0.14, t + 0.12);
+    og.gain.exponentialRampToValueAtTime(0.001, t + 0.36);
+    ouch.connect(og).connect(this.ctx.destination);
+    ouch.start(t + 0.08);
+    ouch.stop(t + 0.38);
+  }
+
   /** Turbo pickup chime */
   powerup() {
     if (!this._canPlay()) return;

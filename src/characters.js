@@ -388,19 +388,23 @@ export function drawJesse(ctx, jesse, time, frustration = 0) {
     lungeTimer = 0,
     capPopTimer = 0,
     stompTimer = 0,
+    pegTimer = 0,
     boostTimer = 0,
   } = jesse;
 
+  const isPeg = pegTimer > 0;
   const moving = speed > 10;
   const runFreq = lungeTimer > 0 ? 20 : 12 + frustration * 4;
   const stride = moving ? Math.sin(time * runFreq) : 0;
-  const bounce = moving
-    ? Math.abs(Math.sin(time * runFreq)) * 3.8
-    : stompTimer > 0
-      ? Math.abs(Math.sin(time * 26)) * 6
-      : Math.sin(time * 2.8) * 0.8;
+  const bounce = isPeg
+    ? Math.abs(Math.sin(time * 15)) * 4.8
+    : moving
+      ? Math.abs(Math.sin(time * runFreq)) * 3.8
+      : stompTimer > 0
+        ? Math.abs(Math.sin(time * 26)) * 6
+        : Math.sin(time * 2.8) * 0.8;
 
-  const rageJitter = frustration > 0.72 ? Math.sin(time * 48) * (frustration - 0.65) * 4.5 : 0;
+  const rageJitter = frustration > 0.72 || isPeg ? Math.sin(time * 48) * (isPeg ? 1.8 : (frustration - 0.65) * 4.5) : 0;
   const dir = facingX < -0.15 ? -1 : 1;
 
   ctx.save();
@@ -438,14 +442,14 @@ export function drawJesse(ctx, jesse, time, frustration = 0) {
   ctx.translate(0, -bounce);
   ctx.scale(dir, 1);
 
-  // Slight forward lean while running or lunging
-  const lean = lungeTimer > 0 ? 0.24 : moving ? 0.08 : 0;
+  // Forward hunch when grabbing knee ("Ow my peg!"), or slight lean when running/lunging
+  const lean = isPeg ? 0.3 : lungeTimer > 0 ? 0.24 : moving ? 0.08 : 0;
   ctx.rotate(lean);
 
   // Sneakers & Jeans legs
-  const drawLeg = (lx, rot) => {
+  const drawLeg = (lx, rot, liftY = 0) => {
     ctx.save();
-    ctx.translate(lx, 6);
+    ctx.translate(lx, 6 + liftY);
     ctx.rotate(rot);
     ctx.fillStyle = '#364d68';
     ctx.strokeStyle = INK;
@@ -464,8 +468,14 @@ export function drawJesse(ctx, jesse, time, frustration = 0) {
     ctx.restore();
   };
 
-  drawLeg(-5, stride * 0.45);
-  drawLeg(5, -stride * 0.45);
+  if (isPeg) {
+    // Hopping on back leg while front knee is hiked up in pain!
+    drawLeg(-5, 0.08, 0);
+    drawLeg(6.5, -1.05, -2.5);
+  } else {
+    drawLeg(-5, stride * 0.45);
+    drawLeg(5, -stride * 0.45);
+  }
 
   // Torso: Rust-red / burgundy quarter-zip fleece!
   const fleeceColor = lerpColor([154, 52, 50], [108, 60, 40], clamp(mudLevel * 0.55, 0, 0.55));
@@ -519,8 +529,14 @@ export function drawJesse(ctx, jesse, time, frustration = 0) {
     }
   }
 
-  // Front arm holding dog towel!
-  const armSwing = lungeTimer > 0 ? -1.05 : stompTimer > 0 ? -1.4 + Math.sin(time * 26) * 0.35 : -stride * 0.4;
+  // Front arm: grabs raised knee during "Ow my peg!", otherwise holds dog towel!
+  const armSwing = isPeg
+    ? 0.25 + Math.sin(time * 28) * 0.08
+    : lungeTimer > 0
+      ? -1.05
+      : stompTimer > 0
+        ? -1.4 + Math.sin(time * 26) * 0.35
+        : -stride * 0.4;
   ctx.save();
   ctx.translate(10, -5);
   ctx.rotate(armSwing);
@@ -534,14 +550,14 @@ export function drawJesse(ctx, jesse, time, frustration = 0) {
   ctx.fill();
   ctx.stroke();
 
-  // Hand
+  // Hand clutching knee (or towel)
   ctx.fillStyle = '#f0bda0';
   ctx.beginPath();
-  ctx.arc(0, 12, 3.8, 0, Math.PI * 2);
+  ctx.arc(0, 12, 4.0, 0, Math.PI * 2);
   ctx.fill();
   ctx.stroke();
 
-  // Dog towel (starts crisp white with blue stripes, gets muddy!)
+  // Dog towel (draped loosely when clutching knee)
   const towelColor = lerpColor([252, 250, 246], [134, 88, 52], clamp(mudLevel * 1.15, 0, 1));
   const towelFlutter = Math.sin(time * (lungeTimer > 0 ? 34 : 12)) * 3.5;
   ctx.fillStyle = towelColor;
@@ -555,7 +571,6 @@ export function drawJesse(ctx, jesse, time, frustration = 0) {
   ctx.closePath();
   ctx.fill();
   ctx.stroke();
-  // Stripe on towel
   ctx.strokeStyle = '#5c91ba';
   ctx.lineWidth = 1.6;
   ctx.beginPath();
@@ -564,6 +579,28 @@ export function drawJesse(ctx, jesse, time, frustration = 0) {
   ctx.stroke();
 
   ctx.restore(); // end arm
+
+  // Cartoon ouch pain-sparks around Jesse's knee during "Ow my peg!"
+  if (isPeg) {
+    const pulse = 1 + Math.sin(time * 26) * 0.22;
+    ctx.save();
+    ctx.translate(14, 7);
+    ctx.scale(pulse, pulse);
+    ctx.strokeStyle = '#ff3b30';
+    ctx.lineWidth = 2.2;
+    ctx.lineCap = 'round';
+    [
+      [-0.8, 5, 11],
+      [-0.1, 6, 13],
+      [0.6, 5, 11],
+    ].forEach(([ang, r1, r2]) => {
+      ctx.beginPath();
+      ctx.moveTo(Math.cos(ang) * r1, Math.sin(ang) * r1);
+      ctx.lineTo(Math.cos(ang) * r2, Math.sin(ang) * r2);
+      ctx.stroke();
+    });
+    ctx.restore();
+  }
 
   // Head
   ctx.save();
@@ -602,15 +639,26 @@ export function drawJesse(ctx, jesse, time, frustration = 0) {
     ctx.fill();
   }
 
-  // Blue-green eyes
-  ctx.fillStyle = '#ffffff';
-  ctx.beginPath();
-  ctx.arc(4.8, -1.2, 2.4, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.fillStyle = '#38707a';
-  ctx.beginPath();
-  ctx.arc(5.4, -1.2, 1.35, 0, Math.PI * 2);
-  ctx.fill();
+  // Blue-green eyes (or tight ">" wince during "Ow my peg!")
+  if (isPeg) {
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = 2.2;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(2.6, -3.2);
+    ctx.lineTo(6.6, -1.2);
+    ctx.lineTo(2.6, 0.8);
+    ctx.stroke();
+  } else {
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.arc(4.8, -1.2, 2.4, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#38707a';
+    ctx.beginPath();
+    ctx.arc(5.4, -1.2, 1.35, 0, Math.PI * 2);
+    ctx.fill();
+  }
 
   // Angry furrowed brow scaling with frustration
   const browTilt = lerp(-0.1, 0.55, frustration);
@@ -622,10 +670,16 @@ export function drawJesse(ctx, jesse, time, frustration = 0) {
   ctx.lineTo(8.2, -4.5 + browTilt * 2.4);
   ctx.stroke();
 
-  // Mouth: smile -> frown -> shouting!
+  // Mouth: wincing ouch -> smile -> frown -> shouting!
   ctx.strokeStyle = INK;
   ctx.lineWidth = 1.9;
-  if (frustration < 0.3) {
+  if (isPeg) {
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.roundRect(1.5, 3.4, 7.2, 4.2, 2);
+    ctx.fill();
+    ctx.stroke();
+  } else if (frustration < 0.3) {
     ctx.beginPath();
     ctx.arc(4.5, 3.8, 3.2, 0.2, Math.PI - 0.3);
     ctx.stroke();
@@ -706,7 +760,16 @@ export function drawJesse(ctx, jesse, time, frustration = 0) {
  * High-detail animated comic HUD & Result Portrait of Jesse!
  * 5 clear stages: Chill -> Concerned -> Heated -> Boiling (steam!) -> Meltdown!
  */
-export function drawJessePortrait(ctx, size, frustration, mudLevel, time, shockTimer = 0, isMeltdown = false) {
+export function drawJessePortrait(
+  ctx,
+  size,
+  frustration,
+  mudLevel,
+  time,
+  shockTimer = 0,
+  isMeltdown = false,
+  isWincing = false
+) {
   ctx.save();
   ctx.clearRect(0, 0, size, size);
 
@@ -881,6 +944,22 @@ export function drawJessePortrait(ctx, size, frustration, mudLevel, time, shockT
       ctx.beginPath();
       ctx.arc(Math.sin(time * 28 + idx) * 1.4, Math.cos(time * 24) * 1.4, 1.9, 0, Math.PI * 2);
       ctx.fill();
+    } else if (isWincing) {
+      // Tight "> <" ouch wince!
+      ctx.strokeStyle = INK;
+      ctx.lineWidth = 2.8;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      if (idx === 0) {
+        ctx.moveTo(-4.5, -3.5);
+        ctx.lineTo(3.5, 0);
+        ctx.lineTo(-4.5, 3.5);
+      } else {
+        ctx.moveTo(4.5, -3.5);
+        ctx.lineTo(-3.5, 0);
+        ctx.lineTo(4.5, 3.5);
+      }
+      ctx.stroke();
     } else if (twitch && idx === 1) {
       // Twitching right eyelid!
       ctx.strokeStyle = INK;
@@ -945,7 +1024,7 @@ export function drawJessePortrait(ctx, size, frustration, mudLevel, time, shockT
     ctx.stroke();
   }
 
-  // Mouth: 5 distinct stages
+  // Mouth: 5 distinct stages (plus ouch wince!)
   ctx.strokeStyle = INK;
   ctx.lineWidth = 2.6;
   if (isMeltdown || f >= 0.72) {
@@ -963,7 +1042,7 @@ export function drawJessePortrait(ctx, size, frustration, mudLevel, time, shockT
     ctx.beginPath();
     ctx.ellipse(0, isMeltdown ? 20 : 17.5, 7, 3.2, 0, 0, Math.PI * 2);
     ctx.fill();
-  } else if (f >= 0.45) {
+  } else if (isWincing || f >= 0.45) {
     // Clenched gritted teeth!
     ctx.fillStyle = '#ffffff';
     ctx.beginPath();
