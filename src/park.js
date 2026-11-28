@@ -1,31 +1,55 @@
 const INK = '#2b1d16';
 
-export const WORLD_W = 420;
-export const WORLD_H = 740;
+// Portrait camera viewport in world units (keeps characters big & readable on phones)
+export const VIEW_W = 420;
+export const VIEW_H = 740;
+
+// Spacious scrolling dog park (~3.8x bigger yard so Evie can truly break away!)
+export const WORLD_W = 820;
+export const WORLD_H = 1120;
 
 export const PLAY_BOUNDS = {
-  left: 28,
-  right: WORLD_W - 28,
-  top: 98,
-  bottom: WORLD_H - 96,
+  left: 44,
+  right: WORLD_W - 44,
+  top: 52,
+  bottom: WORLD_H - 52,
 };
 
 /**
- * Generates clean, well-spaced park obstacles & decor so chases flow smoothly.
+ * Generates a spacious dog park with benches, shady oak trees, and
+ * 3 Dog-Only Agility Tunnels framed by hedges (Evie zips right through; Jesse must go around!).
  */
 export function createParkLayout() {
-  const obstacles = [
-    { type: 'bench', x: 112, y: 242, rx: 32, ry: 13, radius: 22 },
-    { type: 'tree', x: 316, y: 282, rx: 22, ry: 22, radius: 21 },
-    { type: 'tree', x: 102, y: 472, rx: 22, ry: 22, radius: 21 },
-    { type: 'bench', x: 304, y: 500, rx: 32, ry: 13, radius: 22 },
+  // Agility tunnels: Evie passes straight through (+ mini speed zip!), Jesse is blocked!
+  const tunnels = [
+    { id: 1, x: 255, y: 350, rx: 28, ry: 20, color: '#2e86c1', stripe: '#ffcb47' },
+    { id: 2, x: 565, y: 565, rx: 28, ry: 20, color: '#e67e22', stripe: '#fff9ee' },
+    { id: 3, x: 385, y: 805, rx: 28, ry: 20, color: '#2e86c1', stripe: '#ffcb47' },
   ];
 
-  // Decorative grass blades & tiny daisies
+  // Solid hedges flanking each agility tunnel so going around actually takes Jesse a detour!
+  const hedges = [];
+  for (const t of tunnels) {
+    hedges.push({ type: 'hedge', x: t.x - 66, y: t.y, rx: 38, ry: 18, radius: 24 });
+    hedges.push({ type: 'hedge', x: t.x + 66, y: t.y, rx: 38, ry: 18, radius: 24 });
+  }
+
+  const obstacles = [
+    ...hedges,
+    { type: 'bench', x: 160, y: 195, rx: 32, ry: 13, radius: 22 },
+    { type: 'tree', x: 640, y: 225, rx: 22, ry: 22, radius: 21 },
+    { type: 'tree', x: 148, y: 575, rx: 22, ry: 22, radius: 21 },
+    { type: 'bench', x: 655, y: 405, rx: 32, ry: 13, radius: 22 },
+    { type: 'bench', x: 180, y: 925, rx: 32, ry: 13, radius: 22 },
+    { type: 'tree', x: 660, y: 875, rx: 22, ry: 22, radius: 21 },
+    { type: 'tree', x: 425, y: 180, rx: 22, ry: 22, radius: 21 },
+  ];
+
+  // Decorative grass tufts & wildflowers across the big park
   const tufts = [];
-  for (let i = 0; i < 42; i++) {
-    const x = PLAY_BOUNDS.left + 12 + ((i * 89 + 37) % (PLAY_BOUNDS.right - PLAY_BOUNDS.left - 24));
-    const y = PLAY_BOUNDS.top + 14 + ((i * 151 + 73) % (PLAY_BOUNDS.bottom - PLAY_BOUNDS.top - 28));
+  for (let i = 0; i < 86; i++) {
+    const x = PLAY_BOUNDS.left + 16 + ((i * 137 + 47) % (PLAY_BOUNDS.right - PLAY_BOUNDS.left - 32));
+    const y = PLAY_BOUNDS.top + 16 + ((i * 211 + 83) % (PLAY_BOUNDS.bottom - PLAY_BOUNDS.top - 32));
     tufts.push({
       x,
       y,
@@ -35,7 +59,7 @@ export function createParkLayout() {
     });
   }
 
-  return { obstacles, tufts };
+  return { obstacles, tunnels, tufts };
 }
 
 /**
@@ -43,9 +67,9 @@ export function createParkLayout() {
  */
 export function createPuddle(id, x, y, tier = 'medium') {
   const specs = {
-    small: { radius: 21, messValue: 5.5, score: 60, splashPower: 0.72 },
-    medium: { radius: 30, messValue: 9.2, score: 110, splashPower: 1.0 },
-    giant: { radius: 43, messValue: 16.5, score: 220, splashPower: 1.42 },
+    small: { radius: 22, messValue: 5.8, score: 65, splashPower: 0.72 },
+    medium: { radius: 32, messValue: 9.5, score: 115, splashPower: 1.0 },
+    giant: { radius: 46, messValue: 17.5, score: 230, splashPower: 1.45 },
   };
   const cfg = specs[tier] || specs.medium;
   const lobes = [];
@@ -66,7 +90,7 @@ export function createPuddle(id, x, y, tier = 'medium') {
     score: cfg.score,
     splashPower: cfg.splashPower,
     lobes,
-    juiciness: 1, // 1 = full splashable, drops after splash and slowly refills
+    juiciness: 1,
     cooldown: 0,
     rippleTimer: 0,
     bubblePhase: Math.random() * Math.PI * 2,
@@ -99,45 +123,48 @@ function tracePuddlePath(ctx, p, scale = 1) {
 /**
  * Draws lush park ground, footpaths, perimeter wooden fence, and grass tufts.
  */
-export function drawParkGround(ctx, layout, time) {
-  // Base meadow gradient
+export function drawParkGround(ctx, layout) {
+  // Base meadow gradient across the full scrolling park
   const grad = ctx.createLinearGradient(0, 0, 0, WORLD_H);
-  grad.addColorStop(0, '#62a954');
+  grad.addColorStop(0, '#64ac55');
   grad.addColorStop(0.5, '#599f4f');
-  grad.addColorStop(1, '#4c8e45');
+  grad.addColorStop(1, '#4b8d44');
   ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, WORLD_W, WORLD_H);
+  ctx.fillRect(-120, -140, WORLD_W + 240, WORLD_H + 280);
 
   // Subtle mowed grass stripes
   ctx.fillStyle = 'rgba(255, 255, 224, 0.055)';
-  for (let y = 90; y < WORLD_H; y += 64) {
+  for (let y = 0; y < WORLD_H; y += 64) {
     ctx.fillRect(0, y, WORLD_W, 32);
   }
 
-  // Soft sunlit meadow patches
+  // Soft sunlit meadow clearings
   ctx.fillStyle = 'rgba(182, 232, 114, 0.14)';
   ctx.beginPath();
-  ctx.ellipse(125, 220, 88, 54, -0.2, 0, Math.PI * 2);
-  ctx.ellipse(295, 435, 96, 60, 0.25, 0, Math.PI * 2);
-  ctx.ellipse(165, 625, 102, 52, -0.1, 0, Math.PI * 2);
+  ctx.ellipse(210, 250, 120, 72, -0.2, 0, Math.PI * 2);
+  ctx.ellipse(610, 480, 130, 82, 0.25, 0, Math.PI * 2);
+  ctx.ellipse(270, 720, 135, 76, -0.1, 0, Math.PI * 2);
+  ctx.ellipse(570, 950, 125, 68, 0.15, 0, Math.PI * 2);
   ctx.fill();
 
-  // Gentle curved park dirt walking path through center
+  // Scenic winding park loop footpath (gives great visual landmarks as camera scrolls!)
   ctx.save();
   ctx.strokeStyle = 'rgba(218, 189, 140, 0.36)';
-  ctx.lineWidth = 52;
+  ctx.lineWidth = 56;
   ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
   ctx.beginPath();
-  ctx.moveTo(210, PLAY_BOUNDS.top - 10);
-  ctx.bezierCurveTo(145, 290, 275, 460, 210, PLAY_BOUNDS.bottom + 10);
+  ctx.moveTo(410, PLAY_BOUNDS.top);
+  ctx.bezierCurveTo(220, 340, 620, 520, 410, 760);
+  ctx.bezierCurveTo(250, 900, 560, 980, 410, PLAY_BOUNDS.bottom);
   ctx.stroke();
 
-  ctx.strokeStyle = 'rgba(196, 163, 112, 0.32)';
-  ctx.lineWidth = 36;
+  ctx.strokeStyle = 'rgba(196, 163, 112, 0.3)';
+  ctx.lineWidth = 38;
   ctx.stroke();
   ctx.restore();
 
-  // Grass tufts & tiny wildflowers
+  // Grass tufts & wildflowers
   for (const t of layout.tufts) {
     ctx.save();
     ctx.translate(t.x, t.y);
@@ -167,23 +194,23 @@ export function drawParkGround(ctx, layout, time) {
   }
 
   // Wooden Dog Park Fence perimeter
-  drawFence(ctx, time);
+  drawFence(ctx);
 }
 
 function drawFence(ctx) {
   const l = PLAY_BOUNDS.left - 14;
   const r = PLAY_BOUNDS.right + 14;
-  const t = PLAY_BOUNDS.top - 16;
+  const t = PLAY_BOUNDS.top - 14;
   const b = PLAY_BOUNDS.bottom + 14;
 
   // Fence rails
   ctx.strokeStyle = INK;
-  ctx.lineWidth = 8;
+  ctx.lineWidth = 8.5;
   ctx.lineJoin = 'round';
   ctx.strokeRect(l, t, r - l, b - t);
 
   ctx.strokeStyle = '#c5925d';
-  ctx.lineWidth = 4.2;
+  ctx.lineWidth = 4.4;
   ctx.strokeRect(l, t, r - l, b - t);
 
   // Fence posts
@@ -199,21 +226,21 @@ function drawFence(ctx) {
     ctx.fillRect(px - 3, py - 6, 6, 3);
   };
 
-  for (let x = l; x <= r; x += 54) {
+  for (let x = l; x <= r; x += 62) {
     drawPost(x, t);
     drawPost(x, b);
   }
-  for (let y = t + 58; y < b - 20; y += 64) {
+  for (let y = t + 62; y < b - 20; y += 64) {
     drawPost(l, y);
     drawPost(r, y);
   }
 
-  // Cute corner park bushes
+  // Corner shrubs
   const bushes = [
-    [l + 6, t + 4, 16],
-    [r - 6, t + 4, 16],
-    [l + 6, b - 4, 15],
-    [r - 6, b - 4, 15],
+    [l + 6, t + 4, 18],
+    [r - 6, t + 4, 18],
+    [l + 6, b - 4, 18],
+    [r - 6, b - 4, 18],
   ];
   for (const [bx, by, br] of bushes) {
     ctx.fillStyle = '#336c37';
@@ -231,6 +258,67 @@ function drawFence(ctx) {
 }
 
 /**
+ * Draws the floor shadow & opening of Dog Agility Tunnels (under characters).
+ */
+export function drawTunnelFloor(ctx, tunnels) {
+  for (const t of tunnels) {
+    ctx.save();
+    ctx.translate(t.x, t.y);
+    // Ground shadow
+    ctx.fillStyle = 'rgba(26, 40, 20, 0.28)';
+    ctx.beginPath();
+    ctx.roundRect(-t.rx - 3, -t.ry + 4, (t.rx + 3) * 2, t.ry * 2, 12);
+    ctx.fill();
+    // Dark tunnel floor interior
+    ctx.fillStyle = '#20384a';
+    ctx.beginPath();
+    ctx.roundRect(-t.rx + 2, -t.ry + 2, (t.rx - 2) * 2, (t.ry - 2) * 2, 10);
+    ctx.fill();
+    ctx.restore();
+  }
+}
+
+/**
+ * Draws the arched top of Dog Agility Tunnels (over Evie when she zips through!).
+ */
+export function drawTunnelArches(ctx, tunnels, time) {
+  for (const t of tunnels) {
+    ctx.save();
+    ctx.translate(t.x, t.y);
+
+    // Arched fabric tunnel roof
+    ctx.fillStyle = t.color;
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = 2.6;
+    ctx.beginPath();
+    ctx.roundRect(-t.rx, -t.ry - 2, t.rx * 2, t.ry * 2, 12);
+    ctx.fill();
+    ctx.stroke();
+
+    // Ribbed agility tunnel rings
+    ctx.strokeStyle = t.stripe;
+    ctx.lineWidth = 3.2;
+    ctx.beginPath();
+    ctx.moveTo(-t.rx + 5, -t.ry + 7);
+    ctx.lineTo(t.rx - 5, -t.ry + 7);
+    ctx.moveTo(-t.rx + 5, t.ry - 9);
+    ctx.lineTo(t.rx - 5, t.ry - 9);
+    ctx.stroke();
+
+    // Cute glowing "🐾" badge showing it's a dog shortcut!
+    const pulse = 0.8 + Math.sin(time * 4 + t.id) * 0.2;
+    ctx.globalAlpha = pulse;
+    ctx.fillStyle = '#fff9ee';
+    ctx.font = '700 10px Fredoka, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('🐾 ZOOM', 0, -1);
+
+    ctx.restore();
+  }
+}
+
+/**
  * Draws muddy pawprints, footprints, and ground splatter decals.
  */
 export function drawGroundDecals(ctx, decals) {
@@ -244,7 +332,6 @@ export function drawGroundDecals(ctx, decals) {
     ctx.fillStyle = d.color || '#5e381c';
 
     if (d.type === 'paw') {
-      // Cute muddy dog pawprint
       ctx.beginPath();
       ctx.ellipse(0, 1.5, 4, 3.2, 0, 0, Math.PI * 2);
       ctx.fill();
@@ -319,8 +406,8 @@ export function drawPuddles(ctx, puddles, time) {
 
     // Giant Mud Pit animated mud bubbles & subtle tempting shimmer!
     if (p.tier === 'giant' && p.juiciness > 0.45) {
-      const b1 = ((time * 1.4 + p.bubblePhase) % 1);
-      const b2 = ((time * 1.1 + p.bubblePhase + 0.5) % 1);
+      const b1 = (time * 1.4 + p.bubblePhase) % 1;
+      const b2 = (time * 1.1 + p.bubblePhase + 0.5) % 1;
 
       [
         [p.x - 11, p.y + 4, b1],
@@ -333,10 +420,9 @@ export function drawPuddles(ctx, puddles, time) {
         ctx.stroke();
       });
 
-      // Subtle "BIG MUD!" badge gleam
       const pulse = 0.65 + Math.sin(time * 4.5) * 0.35;
-      ctx.fillStyle = `rgba(255, 224, 130, ${0.78 * pulse})`;
-      ctx.font = '700 9px Fredoka, sans-serif';
+      ctx.fillStyle = `rgba(255, 224, 130, ${0.82 * pulse})`;
+      ctx.font = '700 9.5px Fredoka, sans-serif';
       ctx.textAlign = 'center';
       ctx.fillText('MEGA MUD', p.x, p.y + p.radius * 0.72 * visualScale + 10);
     }
@@ -364,20 +450,18 @@ export function drawPuddles(ctx, puddles, time) {
 }
 
 /**
- * Draws park benches & trees (benches and trunks at ground level; canopies softly layered).
+ * Draws park benches, hedges, and tree trunks at ground level.
  */
 export function drawObstacleBase(ctx, obs) {
   ctx.save();
   ctx.translate(obs.x, obs.y);
 
   if (obs.type === 'bench') {
-    // Shadow
     ctx.fillStyle = 'rgba(31, 21, 14, 0.22)';
     ctx.beginPath();
     ctx.roundRect(-34, -4, 68, 22, 8);
     ctx.fill();
 
-    // Metal legs
     ctx.fillStyle = '#404850';
     ctx.strokeStyle = INK;
     ctx.lineWidth = 2;
@@ -386,7 +470,6 @@ export function drawObstacleBase(ctx, obs) {
     ctx.fillRect(20, 4, 6, 10);
     ctx.strokeRect(20, 4, 6, 10);
 
-    // Warm wooden bench slats
     ctx.fillStyle = '#c28149';
     ctx.strokeStyle = INK;
     ctx.lineWidth = 2.4;
@@ -400,14 +483,48 @@ export function drawObstacleBase(ctx, obs) {
     ctx.roundRect(-33, -2, 66, 10, 4);
     ctx.fill();
     ctx.stroke();
+  } else if (obs.type === 'hedge') {
+    // Lush bushy park hedge wall flanking an agility tunnel
+    ctx.fillStyle = 'rgba(24, 44, 22, 0.26)';
+    ctx.beginPath();
+    ctx.roundRect(-obs.rx - 2, -obs.ry + 6, (obs.rx + 2) * 2, obs.ry * 2, 16);
+    ctx.fill();
+
+    const puffs = [
+      [-22, 0, 17],
+      [0, -2, 20],
+      [22, 0, 17],
+    ];
+    ctx.fillStyle = INK;
+    for (const [px, py, pr] of puffs) {
+      ctx.beginPath();
+      ctx.arc(px, py, pr + 2.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.fillStyle = '#2d6a34';
+    for (const [px, py, pr] of puffs) {
+      ctx.beginPath();
+      ctx.arc(px, py, pr, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.fillStyle = '#489549';
+    for (const [px, py, pr] of puffs) {
+      ctx.beginPath();
+      ctx.arc(px, py - 3, pr * 0.78, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    // Cute little pink/yellow hedge berries
+    ctx.fillStyle = '#ffdf6b';
+    ctx.beginPath();
+    ctx.arc(-14, -5, 2.5, 0, Math.PI * 2);
+    ctx.arc(12, -3, 2.5, 0, Math.PI * 2);
+    ctx.fill();
   } else if (obs.type === 'tree') {
-    // Wide soft ground shadow
     ctx.fillStyle = 'rgba(26, 48, 24, 0.26)';
     ctx.beginPath();
     ctx.ellipse(4, 14, 34, 18, 0, 0, Math.PI * 2);
     ctx.fill();
 
-    // Tree trunk
     ctx.fillStyle = '#7e5232';
     ctx.strokeStyle = INK;
     ctx.lineWidth = 2.6;
@@ -434,7 +551,6 @@ export function drawTreeCanopy(ctx, obs, time, fadeAlpha = 1) {
     [0, -10, 22],
   ];
 
-  // Clean outer cartoon ink silhouette (zero interior overlap lines)
   ctx.fillStyle = INK;
   for (const [px, py, pr] of puffs) {
     ctx.beginPath();
@@ -442,7 +558,6 @@ export function drawTreeCanopy(ctx, obs, time, fadeAlpha = 1) {
     ctx.fill();
   }
 
-  // Dark leaf underside
   ctx.fillStyle = '#2f6d36';
   for (const [px, py, pr] of puffs) {
     ctx.beginPath();
@@ -450,7 +565,6 @@ export function drawTreeCanopy(ctx, obs, time, fadeAlpha = 1) {
     ctx.fill();
   }
 
-  // Mid green foliage puffs
   ctx.fillStyle = '#479447';
   [
     [-13, 0, 15],
@@ -462,7 +576,6 @@ export function drawTreeCanopy(ctx, obs, time, fadeAlpha = 1) {
     ctx.fill();
   });
 
-  // Sunlit crown highlights
   ctx.fillStyle = '#78be57';
   ctx.beginPath();
   ctx.arc(-6, -15, 10, 0, Math.PI * 2);
@@ -476,12 +589,10 @@ export function drawTreeCanopy(ctx, obs, time, fadeAlpha = 1) {
  * Draws active park pickups: Tennis Ball, Darting Squirrel, and Jesse's Tossed Treat!
  */
 export function drawPickups(ctx, pickups, treats, time) {
-  // Tossed Dog Treats
   for (const tr of treats) {
     ctx.save();
     ctx.translate(tr.x, tr.y);
 
-    // Tempting glowing ring
     const pulse = 1 + Math.sin(time * 9) * 0.14;
     ctx.strokeStyle = 'rgba(255, 223, 112, 0.8)';
     ctx.lineWidth = 2.2;
@@ -491,18 +602,15 @@ export function drawPickups(ctx, pickups, treats, time) {
     ctx.stroke();
     ctx.setLineDash([]);
 
-    // Ground shadow
     ctx.fillStyle = 'rgba(30, 20, 12, 0.22)';
     ctx.beginPath();
     ctx.ellipse(0, 7, 10, 4.5, 0, 0, Math.PI * 2);
     ctx.fill();
 
-    // Arc height while flying
     const arcY = tr.airTime > 0 ? Math.sin((tr.airTime / 0.35) * Math.PI) * 26 : Math.sin(time * 6) * 2;
     ctx.translate(0, -arcY);
     ctx.rotate(tr.airTime > 0 ? time * 14 : 0.2);
 
-    // Dog bone biscuit!
     ctx.fillStyle = '#e7b15e';
     ctx.strokeStyle = INK;
     ctx.lineWidth = 2.2;
@@ -524,27 +632,23 @@ export function drawPickups(ctx, pickups, treats, time) {
     ctx.restore();
   }
 
-  // Park Pickups (Tennis Ball & Squirrel)
   for (const pk of pickups) {
     ctx.save();
     ctx.translate(pk.x, pk.y);
 
     if (pk.type === 'ball') {
       const bounce = Math.abs(Math.sin(time * 7.5)) * 12;
-      // Glow ring
       ctx.strokeStyle = 'rgba(208, 255, 76, 0.78)';
       ctx.lineWidth = 2.4;
       ctx.beginPath();
       ctx.ellipse(0, 7, 16 - bounce * 0.3, 8 - bounce * 0.15, 0, 0, Math.PI * 2);
       ctx.stroke();
 
-      // Shadow
       ctx.fillStyle = 'rgba(26, 20, 14, 0.25)';
       ctx.beginPath();
       ctx.ellipse(0, 7, 10 - bounce * 0.25, 4.5, 0, 0, Math.PI * 2);
       ctx.fill();
 
-      // Tennis ball
       ctx.translate(0, -bounce);
       ctx.fillStyle = '#c8f03e';
       ctx.strokeStyle = INK;
@@ -554,7 +658,6 @@ export function drawPickups(ctx, pickups, treats, time) {
       ctx.fill();
       ctx.stroke();
 
-      // White seam
       ctx.strokeStyle = '#ffffff';
       ctx.lineWidth = 1.8;
       ctx.beginPath();
@@ -571,7 +674,6 @@ export function drawPickups(ctx, pickups, treats, time) {
       ctx.translate(0, -hop);
       ctx.scale(dir, 1);
 
-      // Fluffy curved squirrel tail!
       ctx.fillStyle = '#9c6239';
       ctx.strokeStyle = INK;
       ctx.lineWidth = 2.2;
@@ -580,7 +682,6 @@ export function drawPickups(ctx, pickups, treats, time) {
       ctx.fill();
       ctx.stroke();
 
-      // Body + Head
       ctx.fillStyle = '#b47444';
       ctx.beginPath();
       ctx.ellipse(0, 1, 9, 6.5, 0, 0, Math.PI * 2);
@@ -592,7 +693,6 @@ export function drawPickups(ctx, pickups, treats, time) {
       ctx.fill();
       ctx.stroke();
 
-      // Little ear & bright eye
       ctx.beginPath();
       ctx.arc(6, -9, 2.4, 0, Math.PI * 2);
       ctx.fill();
@@ -616,7 +716,6 @@ export function drawRainClouds(ctx, clouds, time) {
     ctx.save();
     ctx.translate(c.x, c.y);
 
-    // Rain streaks underneath
     ctx.strokeStyle = 'rgba(182, 226, 255, 0.65)';
     ctx.lineWidth = 2;
     ctx.lineCap = 'round';
@@ -629,7 +728,6 @@ export function drawRainClouds(ctx, clouds, time) {
       ctx.stroke();
     }
 
-    // Soft puffy storm cloud
     ctx.fillStyle = 'rgba(108, 134, 158, 0.88)';
     ctx.strokeStyle = INK;
     ctx.lineWidth = 2.4;

@@ -1,17 +1,21 @@
 import {
+  VIEW_W,
+  VIEW_H,
   WORLD_W,
   WORLD_H,
   PLAY_BOUNDS,
   createParkLayout,
   createPuddle,
   drawParkGround,
+  drawTunnelFloor,
+  drawTunnelArches,
   drawGroundDecals,
   drawPuddles,
   drawObstacleBase,
   drawTreeCanopy,
   drawPickups,
   drawRainClouds,
-} from './park.js';
+} from './park.js?v=4';
 import { drawEvie, drawJesse } from './characters.js';
 
 const ROUND_DURATION = 60;
@@ -32,10 +36,20 @@ const JESSE_QUOTES = {
   ],
   high: [
     'NOT THE BIG MUD PIT!!',
-    'YOU\'RE RIDING IN THE TRUNK!',
+    "YOU'RE RIDING IN THE TRUNK!",
     'HOW ARE YOU SO FAST?!',
     'EVEREST!! COME HERE!!',
     'MY CAR SEATS ARE DOOMED!',
+  ],
+  splashEye: [
+    'WHOA! MY EYES!!',
+    'SPLASHED AGAIN!!',
+    'HEY!! WATCH IT!!',
+  ],
+  tunnelBlocked: [
+    'Hey! I can\'t fit!',
+    'Not the tunnel!!',
+    'Come back here!',
   ],
   wipe: [
     'Gotcha! Hold still!',
@@ -49,7 +63,7 @@ const JESSE_QUOTES = {
   shakeHit: [
     'GAAAH! MY FACE!!',
     'REALLY, EVIE?!',
-    'IT\'S IN MY CAP!!',
+    "IT'S IN MY CAP!!",
   ],
 };
 
@@ -58,6 +72,7 @@ const EVIE_QUOTES = {
   mega: ['MEGA SPLASH!!', 'SWAMP DOODLE!', 'CANNONBALL!'],
   shake: ['SHAKE SHAKE!', 'MUD SHOWER!'],
   zoomie: ['ZOOMIES!!', 'NYOOOM!'],
+  tunnel: ['WHEEE!!', 'CAN\'T CATCH ME!'],
   squirrel: ['SQUIRREL!!', 'GOTTA GO FAST!'],
 };
 
@@ -116,13 +131,17 @@ export class GetEvieGame {
       jesseSplashes: 0,
     };
 
-    // Viewport mapping (world 420x740 -> canvas pixels)
+    // Viewport mapping (camera viewport 420x740 -> canvas pixels)
     this.dpr = 1;
-    this.viewW = WORLD_W;
-    this.viewH = WORLD_H;
+    this.viewW = VIEW_W;
+    this.viewH = VIEW_H;
     this.scale = 1;
     this.offsetX = 0;
     this.offsetY = 0;
+
+    // Smooth scrolling camera (top-left of VIEW_W x VIEW_H in world space)
+    this.camX = (WORLD_W - VIEW_W) * 0.5;
+    this.camY = (WORLD_H - VIEW_H) * 0.5;
 
     // Camera juice
     this.shakeAmp = 0;
@@ -150,7 +169,7 @@ export class GetEvieGame {
     this.lastMilestone = 0;
     this.hasMovedOnce = false;
 
-    // Input state
+    // Input state (floating dynamic-follow joystick + smooth thumb-lift coast glide)
     this.joystick = {
       active: false,
       pointerId: null,
@@ -160,16 +179,21 @@ export class GetEvieGame {
       currY: 0,
       dx: 0,
       dy: 0,
+      coastTimer: 0,
+      coastDx: 0,
+      coastDy: 0,
     };
     this.keys = new Set();
 
     // AI state
     this.aiTargetPuddleId = null;
     this.aiRetargetTimer = 0;
-    this.aiTreatCooldown = 9;
+    this.aiTreatCooldown = 10;
+    this.aiTunnelQuoteCd = 0;
 
     this._resetEntities();
     this._spawnInitialPuddles();
+    this._snapCameraToTarget();
     this._bindInputs();
     this.resize();
   }
@@ -182,12 +206,11 @@ export class GetEvieGame {
     this.canvas.width = Math.round(this.viewW * this.dpr);
     this.canvas.height = Math.round(this.viewH * this.dpr);
 
-    // Uniform scale so entire fenced yard fits cleanly with zero clipping
-    const sx = this.viewW / WORLD_W;
-    const sy = this.viewH / WORLD_H;
+    const sx = this.viewW / VIEW_W;
+    const sy = this.viewH / VIEW_H;
     this.scale = Math.min(sx, sy);
-    this.offsetX = (this.viewW - WORLD_W * this.scale) * 0.5;
-    this.offsetY = (this.viewH - WORLD_H * this.scale) * 0.5;
+    this.offsetX = (this.viewW - VIEW_W * this.scale) * 0.5;
+    this.offsetY = (this.viewH - VIEW_H * this.scale) * 0.5;
   }
 
   startRound(role) {
@@ -223,24 +246,29 @@ export class GetEvieGame {
     this.pickups = [];
     this.treats = [];
     this.cloudSpawnTimer = 10;
-    this.pickupSpawnTimer = 8.5;
-    this.aiTreatCooldown = 9;
+    this.pickupSpawnTimer = 8;
+    this.aiTreatCooldown = 11;
     this.aiTargetPuddleId = null;
+    this.aiTunnelQuoteCd = 0;
 
     this.joystick.active = false;
     this.joystick.dx = 0;
     this.joystick.dy = 0;
+    this.joystick.coastTimer = 0;
 
     this._resetEntities();
     this._spawnInitialPuddles();
+    this._snapCameraToTarget();
 
-    // Opening playful bark & Jesse greeting
     this.sfx.bark();
     this._addBubble(
       'jesse',
       role === 'evie' ? 'Evie, stay out of the mud!' : 'Alright Evie, keep it clean!',
       2.3
     );
+    if (role === 'evie') {
+      this._addBubble('evie', 'Use the 🐾 tunnels!', 2.2);
+    }
   }
 
   pause() {
@@ -249,6 +277,7 @@ export class GetEvieGame {
       this.joystick.active = false;
       this.joystick.dx = 0;
       this.joystick.dy = 0;
+      this.joystick.coastTimer = 0;
     }
   }
 
@@ -263,12 +292,14 @@ export class GetEvieGame {
     this.joystick.active = false;
     this.joystick.dx = 0;
     this.joystick.dy = 0;
+    this.joystick.coastTimer = 0;
   }
 
   _resetEntities() {
+    // Huge starting separation across the spacious dog park!
     this.evie = {
-      x: 210,
-      y: 518,
+      x: 410,
+      y: 880,
       vx: 0,
       vy: 0,
       facingX: 1,
@@ -279,9 +310,11 @@ export class GetEvieGame {
       zoomieTimer: 0,
       zoomieCd: 0,
       zoomieMaxCd: 1.8,
+      tunnelBoostTimer: 0,
+      tunnelCd: 0,
       shakeTimer: 0,
       shakeCd: 0,
-      shakeMaxCd: 4.5,
+      shakeMaxCd: 4.2,
       wipedTimer: 0,
       wipeImmunity: 0,
       turboTimer: 0,
@@ -290,8 +323,8 @@ export class GetEvieGame {
     };
 
     this.jesse = {
-      x: 210,
-      y: 146,
+      x: 410,
+      y: 230,
       vx: 0,
       vy: 0,
       facingX: 1,
@@ -306,7 +339,7 @@ export class GetEvieGame {
       lungeDirY: 1,
       lungeHitDone: false,
       treatCd: 0,
-      treatMaxCd: 5.5,
+      treatMaxCd: 5.2,
       capPopTimer: 0,
       stompTimer: 0,
       boostTimer: 0,
@@ -317,15 +350,20 @@ export class GetEvieGame {
   _spawnInitialPuddles() {
     this.puddles = [];
     this.nextPuddleId = 1;
-    // Carefully placed opening layout with 1 Giant Mud Pit, 3 Medium, 3 Small
+    // 12 well-spaced puddles across the spacious 820x1120 dog park (2 Giant Mud Pits!)
     const seeds = [
-      { x: 210, y: 356, tier: 'giant' },
-      { x: 96, y: 162, tier: 'medium' },
-      { x: 324, y: 176, tier: 'small' },
-      { x: 92, y: 358, tier: 'medium' },
-      { x: 324, y: 390, tier: 'medium' },
-      { x: 118, y: 580, tier: 'small' },
-      { x: 292, y: 586, tier: 'small' },
+      { x: 410, y: 560, tier: 'giant' },
+      { x: 255, y: 970, tier: 'giant' },
+      { x: 150, y: 455, tier: 'medium' },
+      { x: 655, y: 690, tier: 'medium' },
+      { x: 545, y: 955, tier: 'medium' },
+      { x: 255, y: 245, tier: 'medium' },
+      { x: 565, y: 315, tier: 'medium' },
+      { x: 145, y: 745, tier: 'small' },
+      { x: 675, y: 140, tier: 'small' },
+      { x: 145, y: 120, tier: 'small' },
+      { x: 690, y: 510, tier: 'small' },
+      { x: 390, y: 695, tier: 'small' },
     ];
     for (const s of seeds) {
       const p = createPuddle(this.nextPuddleId++, s.x, s.y, s.tier);
@@ -334,14 +372,22 @@ export class GetEvieGame {
     }
   }
 
-  _findClearSpot(minRadius = 34, preferAwayFrom = null) {
-    for (let attempt = 0; attempt < 28; attempt++) {
-      const x = PLAY_BOUNDS.left + 26 + Math.random() * (PLAY_BOUNDS.right - PLAY_BOUNDS.left - 52);
-      const y = PLAY_BOUNDS.top + 26 + Math.random() * (PLAY_BOUNDS.bottom - PLAY_BOUNDS.top - 52);
+  _findClearSpot(minRadius = 36, preferAwayFrom = null) {
+    for (let attempt = 0; attempt < 32; attempt++) {
+      const x = PLAY_BOUNDS.left + 32 + Math.random() * (PLAY_BOUNDS.right - PLAY_BOUNDS.left - 64);
+      const y = PLAY_BOUNDS.top + 32 + Math.random() * (PLAY_BOUNDS.bottom - PLAY_BOUNDS.top - 64);
 
       let ok = true;
       for (const obs of this.layout.obstacles) {
-        if (dist(x, y, obs.x, obs.y) < obs.radius + minRadius + 14) {
+        if (dist(x, y, obs.x, obs.y) < obs.radius + minRadius + 24) {
+          ok = false;
+          break;
+        }
+      }
+      if (!ok) continue;
+
+      for (const t of this.layout.tunnels) {
+        if (dist(x, y, t.x, t.y) < t.rx + minRadius + 26) {
           ok = false;
           break;
         }
@@ -349,20 +395,45 @@ export class GetEvieGame {
       if (!ok) continue;
 
       for (const p of this.puddles) {
-        if (dist(x, y, p.x, p.y) < p.radius + minRadius + 10) {
+        if (dist(x, y, p.x, p.y) < p.radius + minRadius + 14) {
           ok = false;
           break;
         }
       }
       if (!ok) continue;
 
-      if (preferAwayFrom && dist(x, y, preferAwayFrom.x, preferAwayFrom.y) < 90) continue;
+      if (preferAwayFrom && dist(x, y, preferAwayFrom.x, preferAwayFrom.y) < 110) continue;
       return { x, y };
     }
     return {
-      x: PLAY_BOUNDS.left + 60 + Math.random() * (PLAY_BOUNDS.right - PLAY_BOUNDS.left - 120),
-      y: PLAY_BOUNDS.top + 80 + Math.random() * (PLAY_BOUNDS.bottom - PLAY_BOUNDS.top - 160),
+      x: PLAY_BOUNDS.left + 120 + Math.random() * (PLAY_BOUNDS.right - PLAY_BOUNDS.left - 240),
+      y: PLAY_BOUNDS.top + 120 + Math.random() * (PLAY_BOUNDS.bottom - PLAY_BOUNDS.top - 240),
     };
+  }
+
+  _getCameraGoal() {
+    const focus = this.state === 'title' ? this.evie : this.role === 'evie' ? this.evie : this.jesse;
+    // Slight vertical framing margin so the HUD at top & buttons at bottom never cover the perimeter fence
+    const minX = -18;
+    const maxX = WORLD_W - VIEW_W + 18;
+    const minY = -96;
+    const maxY = WORLD_H - VIEW_H + 88;
+    const gx = clamp(focus.x - VIEW_W * 0.5, minX, maxX);
+    const gy = clamp(focus.y - VIEW_H * 0.48, minY, maxY);
+    return { gx, gy };
+  }
+
+  _snapCameraToTarget() {
+    const { gx, gy } = this._getCameraGoal();
+    this.camX = gx;
+    this.camY = gy;
+  }
+
+  _updateCamera(dt) {
+    const { gx, gy } = this._getCameraGoal();
+    const smooth = Math.min(1, 7.5 * dt);
+    this.camX += (gx - this.camX) * smooth;
+    this.camY += (gy - this.camY) * smooth;
   }
 
   _bindInputs() {
@@ -384,6 +455,7 @@ export class GetEvieGame {
       this.joystick.currY = pt.y;
       this.joystick.dx = 0;
       this.joystick.dy = 0;
+      this.joystick.coastTimer = 0;
       try {
         this.canvas.setPointerCapture(e.pointerId);
       } catch {
@@ -399,7 +471,7 @@ export class GetEvieGame {
       let ry = pt.y - this.joystick.originY;
       let d = Math.hypot(rx, ry);
 
-      // Dynamically follow thumb past maxR so reversing direction to juke Jesse is instant!
+      // Dynamically follow thumb past maxR so reversing direction is instant!
       if (d > maxR) {
         const nx = rx / d;
         const ny = ry / d;
@@ -416,10 +488,11 @@ export class GetEvieGame {
       this.joystick.currY = this.joystick.originY + ny * d;
 
       if (d > 4) {
-        // Hit 100% full speed after just 16px of thumb movement (never sluggish!)
-        const mag = clamp((d - 4) / 14, 0.55, 1);
+        const mag = clamp((d - 4) / 14, 0.58, 1);
         this.joystick.dx = nx * mag;
         this.joystick.dy = ny * mag;
+        this.joystick.coastDx = nx;
+        this.joystick.coastDy = ny;
         if (!this.hasMovedOnce) {
           this.hasMovedOnce = true;
           this.callbacks.onFirstMove?.();
@@ -432,10 +505,15 @@ export class GetEvieGame {
 
     const releaseStick = (e) => {
       if (!this.joystick.active || e.pointerId !== this.joystick.pointerId) return;
+      const wasMoving = Math.hypot(this.joystick.dx, this.joystick.dy) > 0.2;
       this.joystick.active = false;
       this.joystick.pointerId = null;
       this.joystick.dx = 0;
       this.joystick.dy = 0;
+      // Smooth 0.22s coast glide so lifting your thumb to tap ZOOMIE/SHAKE never slams on the brakes!
+      if (wasMoving) {
+        this.joystick.coastTimer = 0.22;
+      }
     };
 
     this.canvas.addEventListener('pointerup', releaseStick);
@@ -451,7 +529,10 @@ export class GetEvieGame {
       }
       this.sfx.unlock();
       this.keys.add(code);
-      if (!this.hasMovedOnce && ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'KeyW', 'KeyA', 'KeyS', 'KeyD'].includes(code)) {
+      if (
+        !this.hasMovedOnce &&
+        ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'KeyW', 'KeyA', 'KeyS', 'KeyD'].includes(code)
+      ) {
         this.hasMovedOnce = true;
         this.callbacks.onFirstMove?.();
       }
@@ -489,51 +570,51 @@ export class GetEvieGame {
 
   _doEvieZoomie() {
     const e = this.evie;
-    if (e.zoomieCd > 0 || e.wipedTimer > 0 || e.shakeTimer > 0) return false;
-    e.zoomieTimer = this.role === 'evie' ? 0.55 : 0.38;
-    e.zoomieCd = this.role === 'evie' ? e.zoomieMaxCd : 3.4;
+    if (e.zoomieCd > 0 || e.wipedTimer > 0) return false;
+    e.zoomieTimer = this.role === 'evie' ? 0.56 : 0.36;
+    e.zoomieCd = this.role === 'evie' ? e.zoomieMaxCd : 3.6;
     this.sfx.zoomie();
     this._addBubble('evie', pickRandom(EVIE_QUOTES.zoomie), 1.1);
-    this._spawnBurst(e.x, e.y, '#c8f5ff', 10, 120);
+    this._spawnBurst(e.x, e.y, '#c8f5ff', 12, 130);
     return true;
   }
 
   _doEvieMudShake() {
     const e = this.evie;
     if (e.shakeCd > 0 || e.mudLevel < 0.2 || e.wipedTimer > 0) return false;
-    e.shakeTimer = 0.45;
+    e.shakeTimer = 0.42;
     e.shakeCd = e.shakeMaxCd;
     const mudSpent = Math.min(e.mudLevel, 0.22);
-    e.mudLevel = Math.max(0.06, e.mudLevel - mudSpent * 0.75);
+    e.mudLevel = Math.max(0.06, e.mudLevel - mudSpent * 0.72);
     this.stats.mudShakes += 1;
 
     this.sfx.mudShake();
     this._addBubble('evie', pickRandom(EVIE_QUOTES.shake), 1.3);
-    this._spawnMudParticles(e.x, e.y, 28, 175);
+    this._spawnMudParticles(e.x, e.y, 30, 185);
     this._addScreenSplat(1);
     this.shakeAmp = Math.max(this.shakeAmp, 6);
 
     // Check if Jesse got blasted by the Mud Shake!
     const d = dist(e.x, e.y, this.jesse.x, this.jesse.y);
-    if (d < 122) {
+    if (d < 138) {
       this.stats.jesseSplashes += 1;
-      this.jesse.mudLevel = clamp(this.jesse.mudLevel + 0.3, 0, 1);
-      this.jesse.capPopTimer = 0.65;
-      this.jesse.stompTimer = 0.78;
-      this.shockTimer = 0.65;
-      this._addFrustration(13.5 + mudSpent * 16, true);
+      this.jesse.mudLevel = clamp(this.jesse.mudLevel + 0.32, 0, 1);
+      this.jesse.capPopTimer = 0.75;
+      // Huge comical mud-in-eyes stun on Jesse so Evie runs away laughing!
+      this.jesse.stompTimer = this.role === 'evie' ? 1.35 : 0.65;
+      this.shockTimer = 0.75;
+      this._addFrustration(14 + mudSpent * 16, true);
       if (this.role === 'evie') {
         this.score += 260;
         this._addFloatingText(this.jesse.x, this.jesse.y - 34, '+260 MUD BLAST!', '#ffcb47');
       }
       this._addScreenSplat(2);
-      this._addBubble('jesse', pickRandom(JESSE_QUOTES.shakeHit), 2.0);
+      this._addBubble('jesse', pickRandom(JESSE_QUOTES.shakeHit), 2.1);
       this.sfx.frustration(3);
       this.shakeAmp = Math.max(this.shakeAmp, 10);
       this.hitStop = 0.045;
     } else {
-      // Still creates general muddy mayhem!
-      this._addFrustration(4.5, false);
+      this._addFrustration(4.8, false);
       if (this.role === 'evie') {
         this.score += 75;
         this._addFloatingText(e.x, e.y - 30, '+75 MUD SPRAY!', '#e6b888');
@@ -545,8 +626,8 @@ export class GetEvieGame {
   _doJesseLunge() {
     const j = this.jesse;
     if (j.lungeCd > 0 || j.stompTimer > 0) return false;
-    j.lungeTimer = this.role === 'evie' ? 0.25 : 0.34;
-    j.lungeCd = this.role === 'evie' ? 4.4 : j.lungeMaxCd;
+    j.lungeTimer = this.role === 'evie' ? 0.24 : 0.34;
+    j.lungeCd = this.role === 'evie' ? 4.5 : j.lungeMaxCd;
     j.lungeHitDone = false;
 
     const len = Math.hypot(j.facingX, j.facingY) || 1;
@@ -567,8 +648,8 @@ export class GetEvieGame {
     const len = Math.hypot(j.facingX, j.facingY) || 1;
     const dx = j.facingX / len;
     const dy = j.facingY / len;
-    const targetX = clamp(j.x + dx * 112, PLAY_BOUNDS.left + 20, PLAY_BOUNDS.right - 20);
-    const targetY = clamp(j.y + dy * 112, PLAY_BOUNDS.top + 20, PLAY_BOUNDS.bottom - 20);
+    const targetX = clamp(j.x + dx * 125, PLAY_BOUNDS.left + 20, PLAY_BOUNDS.right - 20);
+    const targetY = clamp(j.y + dy * 125, PLAY_BOUNDS.top + 20, PLAY_BOUNDS.bottom - 20);
 
     this.treats.push({
       x: targetX,
@@ -578,7 +659,7 @@ export class GetEvieGame {
       targetX,
       targetY,
       airTime: 0.35,
-      life: 4.8,
+      life: 5.0,
       eaten: false,
     });
 
@@ -595,7 +676,10 @@ export class GetEvieGame {
         secondaryReady: this.evie.shakeCd <= 0 && this.evie.mudLevel >= 0.2 && this.evie.wipedTimer <= 0,
         secondaryUnavailable: this.evie.mudLevel < 0.2,
         secondaryRatio: 1 - clamp(this.evie.shakeCd / this.evie.shakeMaxCd, 0, 1),
-        secondaryHighlight: this.evie.shakeCd <= 0 && this.evie.mudLevel >= 0.32 && dist(this.evie.x, this.evie.y, this.jesse.x, this.jesse.y) < 130,
+        secondaryHighlight:
+          this.evie.shakeCd <= 0 &&
+          this.evie.mudLevel >= 0.3 &&
+          dist(this.evie.x, this.evie.y, this.jesse.x, this.jesse.y) < 142,
       };
     }
     return {
@@ -611,7 +695,6 @@ export class GetEvieGame {
   update(dt) {
     this.time += dt;
 
-    // On title screen, run a lively background demo loop in the park!
     if (this.state === 'title') {
       this._updateTitleDemo(dt);
       return;
@@ -625,7 +708,6 @@ export class GetEvieGame {
       return;
     }
 
-    // Meltdown dramatic finish beat before showing results
     if (this.state === 'meltdown') {
       this.meltdownDelay -= dt;
       this.shakeAmp = Math.max(4, this.shakeAmp * 0.94);
@@ -640,7 +722,6 @@ export class GetEvieGame {
       return;
     }
 
-    // Main playing countdown
     this.timeLeft = Math.max(0, this.timeLeft - dt);
     const wholeSec = Math.ceil(this.timeLeft);
     if (wholeSec !== this.lastWholeSecond) {
@@ -655,12 +736,16 @@ export class GetEvieGame {
       return;
     }
 
-    // Decay timers
     this.shakeAmp = Math.max(0, this.shakeAmp - dt * 26);
     this.shockTimer = Math.max(0, this.shockTimer - dt);
+    this.aiTunnelQuoteCd = Math.max(0, this.aiTunnelQuoteCd - dt);
+    if (this.joystick.coastTimer > 0) {
+      this.joystick.coastTimer = Math.max(0, this.joystick.coastTimer - dt);
+    }
 
     this._updateCharacterTimers(dt);
     this._updateMovement(dt);
+    this._checkTunnelBoost();
     this._updatePuddles(dt);
     this._updateTreats(dt);
     this._updatePickups(dt);
@@ -672,31 +757,32 @@ export class GetEvieGame {
     this._updateFloatingTexts(dt);
     this._updateBubbles(dt);
     this._updateScreenSplats(dt);
+    this._updateCamera(dt);
   }
 
   _updateTitleDemo(dt) {
-    // Gentle lively chase animation behind the title card
-    const a = this.time * 0.85;
-    const ex = 210 + Math.cos(a) * 115;
-    const ey = 420 + Math.sin(a * 1.4) * 145;
+    const a = this.time * 0.78;
+    const ex = 410 + Math.cos(a) * 150;
+    const ey = 560 + Math.sin(a * 1.4) * 180;
     this.evie.facingX = ex - this.evie.x;
     this.evie.x = ex;
     this.evie.y = ey;
-    this.evie.speed = 110;
+    this.evie.speed = 115;
     this.evie.mudLevel = 0.35 + Math.sin(this.time * 0.6) * 0.25;
 
-    const jx = 210 + Math.cos(a - 0.65) * 105;
-    const jy = 420 + Math.sin((a - 0.65) * 1.4) * 135;
+    const jx = 410 + Math.cos(a - 0.75) * 140;
+    const jy = 560 + Math.sin((a - 0.75) * 1.4) * 165;
     this.jesse.facingX = ex - jx;
     this.jesse.x = jx;
     this.jesse.y = jy;
-    this.jesse.speed = 95;
+    this.jesse.speed = 92;
     this.jesse.mudLevel = 0.25;
 
     for (const p of this.puddles) {
       p.spawnAnim = 1;
       p.rippleTimer = Math.max(0, p.rippleTimer - dt);
     }
+    this._updateCamera(dt);
   }
 
   _updateCharacterTimers(dt) {
@@ -704,6 +790,8 @@ export class GetEvieGame {
     const j = this.jesse;
     e.zoomieTimer = Math.max(0, e.zoomieTimer - dt);
     e.zoomieCd = Math.max(0, e.zoomieCd - dt);
+    e.tunnelBoostTimer = Math.max(0, e.tunnelBoostTimer - dt);
+    e.tunnelCd = Math.max(0, e.tunnelCd - dt);
     e.shakeTimer = Math.max(0, e.shakeTimer - dt);
     e.shakeCd = Math.max(0, e.shakeCd - dt);
     e.wipedTimer = Math.max(0, e.wipedTimer - dt);
@@ -720,8 +808,18 @@ export class GetEvieGame {
   }
 
   _getPlayerInputVector() {
-    let dx = this.joystick.active ? this.joystick.dx : 0;
-    let dy = this.joystick.active ? this.joystick.dy : 0;
+    let dx = 0;
+    let dy = 0;
+
+    if (this.joystick.active) {
+      dx = this.joystick.dx;
+      dy = this.joystick.dy;
+    } else if (this.joystick.coastTimer > 0) {
+      // Smooth glide when lifting thumb to tap ZOOMIE / SHAKE!
+      const k = clamp(this.joystick.coastTimer / 0.22, 0.35, 1);
+      dx = this.joystick.coastDx * k;
+      dy = this.joystick.coastDy * k;
+    }
 
     let kx = 0;
     let ky = 0;
@@ -753,22 +851,23 @@ export class GetEvieGame {
 
   _moveEvie(dt, ix, iy) {
     const e = this.evie;
-    if (e.wipedTimer > 0 || e.shakeTimer > 0) {
-      const drag = e.wipedTimer > 0 ? 0.91 : 0.8;
-      e.vx *= drag;
-      e.vy *= drag;
+    if (e.wipedTimer > 0) {
+      e.vx *= 0.91;
+      e.vy *= 0.91;
       e.speed = Math.hypot(e.vx, e.vy);
       e.x += e.vx * dt;
       e.y += e.vy * dt;
-      this._resolveCollisions(e);
+      this._resolveCollisions(e, false);
       return;
     }
 
-    let maxSpeed = 206;
-    if (e.zoomieTimer > 0) maxSpeed = 400;
-    else if (e.turboTimer > 0) maxSpeed = 275;
+    let maxSpeed = 216;
+    if (e.zoomieTimer > 0) maxSpeed = 420;
+    else if (e.tunnelBoostTimer > 0) maxSpeed = 335;
+    else if (e.turboTimer > 0) maxSpeed = 290;
+    // Let Evie keep jogging smoothly while doing a Mud Shake instead of freezing dead!
+    if (e.shakeTimer > 0) maxSpeed *= 0.72;
 
-    // Keep moving forward during zoomie dash even if player lifts finger
     if (e.zoomieTimer > 0 && Math.hypot(ix, iy) < 0.15) {
       const fl = Math.hypot(e.facingX, e.facingY) || 1;
       ix = e.facingX / fl;
@@ -789,22 +888,44 @@ export class GetEvieGame {
 
     e.x += e.vx * dt;
     e.y += e.vy * dt;
-    this._resolveCollisions(e);
+    this._resolveCollisions(e, false);
 
     // Trail muddy pawprints when Evie has mud!
-    if (e.mudLevel > 0.14 && e.speed > 45) {
+    if (e.mudLevel > 0.12 && e.speed > 45) {
       e.pawTimer -= dt;
       if (e.pawTimer <= 0) {
-        e.pawTimer = e.zoomieTimer > 0 ? 0.08 : 0.16;
+        e.pawTimer = e.zoomieTimer > 0 ? 0.08 : 0.15;
         this.decals.push({
           type: 'paw',
           x: e.x + (Math.random() - 0.5) * 10,
           y: e.y + 11,
           angle: Math.atan2(e.vy, e.vx) + Math.PI * 0.5,
-          life: 4.5,
-          maxLife: 4.5,
+          life: 6.5,
+          maxLife: 6.5,
           color: e.turboTimer > 0 ? '#78481f' : '#5e381c',
         });
+      }
+    }
+  }
+
+  _checkTunnelBoost() {
+    const e = this.evie;
+    if (e.tunnelCd > 0) return;
+    for (const t of this.layout.tunnels) {
+      if (Math.abs(e.x - t.x) < t.rx && Math.abs(e.y - t.y) < t.ry) {
+        e.tunnelBoostTimer = 0.6;
+        e.tunnelCd = 1.4;
+        this.sfx.zoomie();
+        this._spawnBurst(t.x, t.y, '#ffdf5e', 12, 130);
+        this._addFloatingText(t.x, t.y - 26, 'TUNNEL ZOOM! 🐾', '#ffdf5e');
+        if (this.role === 'evie') {
+          this._addBubble('evie', pickRandom(EVIE_QUOTES.tunnel), 1.2);
+          if (dist(this.jesse.x, this.jesse.y, t.x, t.y) < 170 && this.aiTunnelQuoteCd <= 0) {
+            this.aiTunnelQuoteCd = 4.5;
+            this._addBubble('jesse', pickRandom(JESSE_QUOTES.tunnelBlocked), 1.6);
+          }
+        }
+        break;
       }
     }
   }
@@ -817,34 +938,33 @@ export class GetEvieGame {
       j.speed = Math.hypot(j.vx, j.vy);
       j.x += j.vx * dt;
       j.y += j.vy * dt;
-      this._resolveCollisions(j);
+      this._resolveCollisions(j, true);
       return;
     }
 
     if (j.lungeTimer > 0) {
-      const lungeSpeed = this.role === 'evie' ? 225 : 320;
+      const lungeSpeed = this.role === 'evie' ? 220 : 340;
       j.vx = j.lungeDirX * lungeSpeed;
       j.vy = j.lungeDirY * lungeSpeed;
       j.speed = lungeSpeed;
       j.x += j.vx * dt;
       j.y += j.vy * dt;
-      this._resolveCollisions(j);
-      // Give AI Jesse a comical catch-his-breath beat if he finishes a whiffed lunge
+      this._resolveCollisions(j, true);
       if (this.role === 'evie' && j.lungeTimer <= dt && !j.lungeHitDone) {
-        j.stompTimer = Math.max(j.stompTimer, 0.45);
+        j.stompTimer = Math.max(j.stompTimer, 0.55);
       }
       return;
     }
 
-    let maxSpeed = 168;
-    if (j.boostTimer > 0) maxSpeed = 220;
+    let maxSpeed = 186;
+    if (j.boostTimer > 0) maxSpeed = 242;
     else if (this.role === 'evie') {
-      // Human dog-dad jogging in sneakers vs zoomie Labradoodle — Evie can easily open space!
-      maxSpeed = 94 + (this.frustration / 100) * 18;
-      // AI Jesse slips and slows down when slogging through mud puddles!
+      // Jogging dog-dad vs zoomie Labradoodle — Evie genuinely leaves Jesse in the dust!
+      maxSpeed = 104 + (this.frustration / 100) * 20;
+      // Jesse slips & slows WAY down when running through mud puddles!
       for (const p of this.puddles) {
-        if (dist(j.x, j.y, p.x, p.y) < p.radius * 0.92) {
-          maxSpeed *= 0.6;
+        if (dist(j.x, j.y, p.x, p.y) < p.radius * 0.94) {
+          maxSpeed *= 0.48;
           break;
         }
       }
@@ -863,9 +983,8 @@ export class GetEvieGame {
 
     j.x += j.vx * dt;
     j.y += j.vy * dt;
-    this._resolveCollisions(j);
+    this._resolveCollisions(j, true);
 
-    // Muddy sneaker prints if Jesse is covered in mud!
     if (j.mudLevel > 0.35 && j.speed > 45) {
       j.bootTimer -= dt;
       if (j.bootTimer <= 0) {
@@ -875,38 +994,39 @@ export class GetEvieGame {
           x: j.x + (Math.random() - 0.5) * 10,
           y: j.y + 14,
           angle: Math.atan2(j.vy, j.vx),
-          life: 3.5,
-          maxLife: 3.5,
+          life: 4.0,
+          maxLife: 4.0,
           color: '#5c381f',
         });
       }
     }
   }
 
-  /** Smart, comical AI Jesse (when player plays as Evie) */
+  /** Comical AI Jesse (when player plays as Evie) */
   _updateJesseAI(dt) {
     const j = this.jesse;
     const e = this.evie;
-
-    // Chase Evie directly without psychic corner-cutting so jukes really work!
     const dToEvie = dist(j.x, j.y, e.x, e.y);
+
     let tx = e.x;
     let ty = e.y;
 
-    // Occasionally intercept tennis ball if very close
-    for (const pk of this.pickups) {
-      if (pk.type === 'ball' && dist(j.x, j.y, pk.x, pk.y) < 85) {
-        tx = pk.x;
-        ty = pk.y;
+    // If a hedge+tunnel barrier sits right between Jesse and Evie, steer cleanly around the end of the hedge!
+    for (const t of this.layout.tunnels) {
+      const betweenY = (j.y < t.y && e.y > t.y) || (j.y > t.y && e.y < t.y);
+      if (betweenY && Math.abs(j.x - t.x) < 105 && Math.abs(j.y - t.y) < 130) {
+        const goRight = j.x >= t.x;
+        tx = t.x + (goRight ? 132 : -132);
+        ty = t.y;
         break;
       }
     }
 
-    const { ix, iy } = this._steerWithAvoidance(j, tx, ty);
+    const { ix, iy } = this._steerWithAvoidance(j, tx, ty, true);
     this._moveJesse(dt, ix, iy);
 
-    // AI Towel Lunge only when very close & Evie is not immune
-    if (dToEvie < 60 && dToEvie > 26 && j.lungeCd <= 0 && j.stompTimer <= 0 && e.wipeImmunity <= 0 && e.wipedTimer <= 0) {
+    // AI Towel Lunge only when very close & Evie isn't immune
+    if (dToEvie < 58 && dToEvie > 26 && j.lungeCd <= 0 && j.stompTimer <= 0 && e.wipeImmunity <= 0 && e.wipedTimer <= 0) {
       const dx = e.x - j.x;
       const dy = e.y - j.y;
       const l = Math.hypot(dx, dy) || 1;
@@ -915,10 +1035,10 @@ export class GetEvieGame {
       this._doJesseLunge();
     }
 
-    // Occasional AI decoy Treat Toss when Evie is heading for a Giant Mud Pit
+    // Occasional AI Treat Toss
     this.aiTreatCooldown -= dt;
     if (this.aiTreatCooldown <= 0 && j.treatCd <= 0 && dToEvie > 110 && dToEvie < 220) {
-      this.aiTreatCooldown = 12 + Math.random() * 6;
+      this.aiTreatCooldown = 14 + Math.random() * 6;
       const dx = e.x - j.x;
       const dy = e.y - j.y;
       const l = Math.hypot(dx, dy) || 1;
@@ -937,7 +1057,7 @@ export class GetEvieGame {
     // 1. Check if Jesse tossed an irresistible Treat nearby!
     let activeTreat = null;
     for (const tr of this.treats) {
-      if (!tr.eaten && tr.airTime <= 0 && dist(e.x, e.y, tr.x, tr.y) < 235) {
+      if (!tr.eaten && tr.airTime <= 0 && dist(e.x, e.y, tr.x, tr.y) < 270) {
         activeTreat = tr;
         break;
       }
@@ -945,13 +1065,13 @@ export class GetEvieGame {
 
     if (activeTreat) {
       e.treatDistractTimer = 0.25;
-      const { ix, iy } = this._steerWithAvoidance(e, activeTreat.x, activeTreat.y);
-      this._moveEvie(dt, ix, iy);
+      const { ix, iy } = this._steerWithAvoidance(e, activeTreat.x, activeTreat.y, false);
+      this._moveEvie(dt, ix * 0.78, iy * 0.78);
       return;
     }
 
     // 2. Cheeky Mud Shake if muddy & Jesse corners her!
-    if (e.mudLevel >= 0.45 && dToJesse < 92 && e.shakeCd <= 0 && e.wipedTimer <= 0) {
+    if (e.mudLevel >= 0.45 && dToJesse < 96 && e.shakeCd <= 0 && e.wipedTimer <= 0) {
       this._doEvieMudShake();
       return;
     }
@@ -970,26 +1090,26 @@ export class GetEvieGame {
     let targetX = null;
     let targetY = null;
     for (const pk of this.pickups) {
-      if (dist(e.x, e.y, pk.x, pk.y) < 190) {
+      if (dist(e.x, e.y, pk.x, pk.y) < 220) {
         targetX = pk.x;
         targetY = pk.y;
         break;
       }
     }
 
-    // 5. Otherwise pick the juiciest safest mud puddle!
+    // 5. Pick juiciest safest puddle!
     this.aiRetargetTimer -= dt;
     if (targetX === null) {
       let chosen = this.puddles.find((p) => p.id === this.aiTargetPuddleId && p.juiciness > 0.45);
       if (!chosen || this.aiRetargetTimer <= 0) {
-        this.aiRetargetTimer = 0.65;
+        this.aiRetargetTimer = 0.7;
         let bestScore = -Infinity;
         for (const p of this.puddles) {
           if (p.juiciness < 0.42) continue;
           const de = dist(e.x, e.y, p.x, p.y);
           const dj = dist(j.x, j.y, p.x, p.y);
-          const tierBonus = p.tier === 'giant' ? 140 : p.tier === 'medium' ? 55 : 0;
-          const score = tierBonus + dj * 0.72 - de * 0.85 + p.juiciness * 45;
+          const tierBonus = p.tier === 'giant' ? 160 : p.tier === 'medium' ? 60 : 0;
+          const score = tierBonus + dj * 0.65 - de * 0.8 + p.juiciness * 45;
           if (score > bestScore) {
             bestScore = score;
             chosen = p;
@@ -1001,16 +1121,14 @@ export class GetEvieGame {
         targetX = chosen.x;
         targetY = chosen.y;
       } else {
-        // Evade Jesse in wide arc while puddles refill
-        targetX = j.x > WORLD_W * 0.5 ? 110 : 310;
-        targetY = j.y > WORLD_H * 0.5 ? 210 : 580;
+        targetX = j.x > WORLD_W * 0.5 ? 210 : 610;
+        targetY = j.y > WORLD_H * 0.5 ? 260 : 860;
       }
     }
 
-    // Blend goal vector with Jesse avoidance so Evie jukes playfully!
-    let { ix, iy } = this._steerWithAvoidance(e, targetX, targetY);
-    if (dToJesse < 128) {
-      const fleeWeight = clamp((128 - dToJesse) / 90, 0, 1.35);
+    let { ix, iy } = this._steerWithAvoidance(e, targetX, targetY, false);
+    if (dToJesse < 145) {
+      const fleeWeight = clamp((145 - dToJesse) / 95, 0, 1.3);
       const ax = (e.x - j.x) / (dToJesse || 1);
       const ay = (e.y - j.y) / (dToJesse || 1);
       ix += ax * fleeWeight;
@@ -1020,11 +1138,11 @@ export class GetEvieGame {
       iy /= len;
     }
 
-    // Keep AI Evie lively (~150px/s) and fair against human Jesse (168px/s)
+    // Keep AI Evie lively (~158px/s) and totally catchable by human Jesse (186px/s + 340 lunge!)
     this._moveEvie(dt, ix * 0.73, iy * 0.73);
   }
 
-  _steerWithAvoidance(actor, tx, ty) {
+  _steerWithAvoidance(actor, tx, ty, blockTunnels = false) {
     let dx = tx - actor.x;
     let dy = ty - actor.y;
     const d = Math.hypot(dx, dy);
@@ -1035,7 +1153,6 @@ export class GetEvieGame {
       return { ix: 0, iy: 0 };
     }
 
-    // Smoothly push around benches & trees
     for (const obs of this.layout.obstacles) {
       const ox = actor.x - obs.x;
       const oy = actor.y - obs.y;
@@ -1043,8 +1160,22 @@ export class GetEvieGame {
       const safe = obs.radius + actor.radius + 26;
       if (od < safe && od > 0.1) {
         const push = (safe - od) / safe;
-        dx += (ox / od) * push * 1.5;
-        dy += (oy / od) * push * 1.5;
+        dx += (ox / od) * push * 1.6;
+        dy += (oy / od) * push * 1.6;
+      }
+    }
+
+    if (blockTunnels) {
+      for (const t of this.layout.tunnels) {
+        const ox = actor.x - t.x;
+        const oy = actor.y - t.y;
+        const od = Math.hypot(ox, oy);
+        const safe = t.rx + actor.radius + 20;
+        if (od < safe && od > 0.1) {
+          const push = (safe - od) / safe;
+          dx += (ox / od) * push * 1.6;
+          dy += (oy / od) * push * 1.6;
+        }
       }
     }
 
@@ -1052,23 +1183,26 @@ export class GetEvieGame {
     return { ix: dx / len, iy: dy / len };
   }
 
-  _resolveCollisions(entity) {
+  _resolveCollisions(entity, blockTunnels = false) {
     entity.x = clamp(entity.x, PLAY_BOUNDS.left + entity.radius, PLAY_BOUNDS.right - entity.radius);
     entity.y = clamp(entity.y, PLAY_BOUNDS.top + entity.radius, PLAY_BOUNDS.bottom - entity.radius);
 
+    const pushBox = (bx, by, rx, ry) => {
+      const closestX = clamp(entity.x, bx - rx, bx + rx);
+      const closestY = clamp(entity.y, by - ry, by + ry);
+      const dx = entity.x - closestX;
+      const dy = entity.y - closestY;
+      const d = Math.hypot(dx, dy);
+      if (d < entity.radius && d > 0.001) {
+        const overlap = entity.radius - d;
+        entity.x += (dx / d) * overlap;
+        entity.y += (dy / d) * overlap;
+      }
+    };
+
     for (const obs of this.layout.obstacles) {
-      if (obs.type === 'bench') {
-        // Capsule / rounded-rect pushout
-        const closestX = clamp(entity.x, obs.x - obs.rx, obs.x + obs.rx);
-        const closestY = clamp(entity.y, obs.y - obs.ry, obs.y + obs.ry);
-        const dx = entity.x - closestX;
-        const dy = entity.y - closestY;
-        const d = Math.hypot(dx, dy);
-        if (d < entity.radius && d > 0.001) {
-          const overlap = entity.radius - d;
-          entity.x += (dx / d) * overlap;
-          entity.y += (dy / d) * overlap;
-        }
+      if (obs.type === 'bench' || obs.type === 'hedge') {
+        pushBox(obs.x, obs.y, obs.rx, obs.ry);
       } else {
         const dx = entity.x - obs.x;
         const dy = entity.y - obs.y;
@@ -1081,6 +1215,12 @@ export class GetEvieGame {
         }
       }
     }
+
+    if (blockTunnels) {
+      for (const t of this.layout.tunnels) {
+        pushBox(t.x, t.y, t.rx, t.ry);
+      }
+    }
   }
 
   _updatePuddles(dt) {
@@ -1089,7 +1229,7 @@ export class GetEvieGame {
       p.cooldown = Math.max(0, p.cooldown - dt);
       p.rippleTimer = Math.max(0, p.rippleTimer - dt);
       if (p.cooldown <= 0 && p.juiciness < 1) {
-        p.juiciness = Math.min(1, p.juiciness + dt * 0.095);
+        p.juiciness = Math.min(1, p.juiciness + dt * 0.1);
       }
     }
   }
@@ -1101,7 +1241,7 @@ export class GetEvieGame {
     for (const p of this.puddles) {
       if (p.cooldown > 0 || p.juiciness < 0.38) continue;
       const d = dist(e.x, e.y, p.x, p.y);
-      if (d < p.radius * 0.85 + e.radius * 0.55) {
+      if (d < p.radius * 0.88 + e.radius * 0.55) {
         this._triggerPuddleSplash(p);
         break;
       }
@@ -1112,24 +1252,22 @@ export class GetEvieGame {
     const e = this.evie;
     const j = this.jesse;
 
-    const dashBonus = e.zoomieTimer > 0 || e.turboTimer > 0 ? 1.25 : 1.0;
+    const dashBonus = e.zoomieTimer > 0 || e.turboTimer > 0 || e.tunnelBoostTimer > 0 ? 1.25 : 1.0;
     const mudMultiplier = 1 + e.mudLevel * 0.32;
     const frustGain = p.messValue * p.juiciness * dashBonus * mudMultiplier;
     const scoreGain = Math.round(p.score * p.juiciness * dashBonus * mudMultiplier);
 
     p.juiciness = 0.14;
-    p.cooldown = p.tier === 'giant' ? 4.8 : 3.4;
+    p.cooldown = p.tier === 'giant' ? 4.6 : 3.2;
     p.rippleTimer = 0.55;
 
     this.stats.puddlesHit += 1;
     if (p.tier === 'giant') this.stats.giantPitsHit += 1;
 
-    // Make Evie muddier!
-    e.mudLevel = clamp(e.mudLevel + (p.tier === 'giant' ? 0.28 : p.tier === 'medium' ? 0.18 : 0.11), 0, 1);
+    e.mudLevel = clamp(e.mudLevel + (p.tier === 'giant' ? 0.28 : p.tier === 'medium' ? 0.18 : 0.12), 0, 1);
 
-    // Sound + particles + ground splatter decals
     this.sfx.splash(p.splashPower);
-    this._spawnMudParticles(p.x, p.y, p.tier === 'giant' ? 30 : 16, p.tier === 'giant' ? 185 : 125);
+    this._spawnMudParticles(p.x, p.y, p.tier === 'giant' ? 32 : 16, p.tier === 'giant' ? 190 : 125);
     for (let i = 0; i < (p.tier === 'giant' ? 6 : 3); i++) {
       const a = Math.random() * Math.PI * 2;
       const r = p.radius * (0.85 + Math.random() * 0.65);
@@ -1156,19 +1294,21 @@ export class GetEvieGame {
 
     // Did splash spray Jesse directly?
     const dJesse = dist(p.x, p.y, j.x, j.y);
-    const sprayRange = p.tier === 'giant' ? 148 : 102;
+    const sprayRange = p.tier === 'giant' ? 165 : 115;
     let directHit = false;
     if (dJesse < sprayRange) {
       directHit = true;
       this.stats.jesseSplashes += 1;
-      j.mudLevel = clamp(j.mudLevel + (p.tier === 'giant' ? 0.26 : 0.15), 0, 1);
-      j.capPopTimer = 0.55;
-      this.shockTimer = 0.55;
-      this._addScreenSplat(p.tier === 'giant' ? 2 : 1);
+      j.mudLevel = clamp(j.mudLevel + (p.tier === 'giant' ? 0.26 : 0.16), 0, 1);
+      j.capPopTimer = 0.6;
+      this.shockTimer = 0.6;
+      // Direct mud spray makes AI Jesse stumble & wipe mud off his face so Evie zooms away!
       if (this.role === 'evie') {
-        this.score += 80;
-        this._addFloatingText(j.x, j.y - 36, 'SPLASHED JESSE! +80', '#ff8c69');
+        j.stompTimer = Math.max(j.stompTimer, p.tier === 'giant' ? 1.05 : 0.78);
+        this.score += 90;
+        this._addFloatingText(j.x, j.y - 36, 'SPLASHED JESSE! +90', '#ff8c69');
       }
+      this._addScreenSplat(p.tier === 'giant' ? 2 : 1);
     } else if (p.tier === 'giant') {
       j.mudLevel = clamp(j.mudLevel + 0.08, 0, 1);
       j.capPopTimer = 0.45;
@@ -1176,12 +1316,11 @@ export class GetEvieGame {
       this._addScreenSplat(1);
     }
 
-    // Shake + micro hitstop on giant mud pits
     if (p.tier === 'giant') {
       this.shakeAmp = Math.max(this.shakeAmp, 9);
       this.hitStop = 0.04;
       this._addBubble('evie', pickRandom(EVIE_QUOTES.mega), 1.3);
-      this._addBubble('jesse', pickRandom(JESSE_QUOTES.high), 1.9);
+      this._addBubble('jesse', directHit ? pickRandom(JESSE_QUOTES.splashEye) : pickRandom(JESSE_QUOTES.high), 1.9);
       this.sfx.frustration(3);
     } else {
       this.shakeAmp = Math.max(this.shakeAmp, 3.8);
@@ -1189,19 +1328,18 @@ export class GetEvieGame {
         this._addBubble('evie', pickRandom(EVIE_QUOTES.splash), 1.0);
       }
       if (directHit) {
-        this._addBubble('jesse', pickRandom(this.frustration > 55 ? JESSE_QUOTES.high : JESSE_QUOTES.mid), 1.7);
+        this._addBubble('jesse', pickRandom(JESSE_QUOTES.splashEye), 1.7);
         this.sfx.frustration(this.frustration > 60 ? 3 : 2);
       }
     }
 
-    this._addFrustration(frustGain + (directHit ? 4.5 : 0), directHit || p.tier === 'giant');
+    this._addFrustration(frustGain + (directHit ? 4.8 : 0), directHit || p.tier === 'giant');
   }
 
   _addFrustration(amount, dramatic = false) {
     this.frustration = clamp(this.frustration + amount, 0, 100);
     this.peakFrustration = Math.max(this.peakFrustration, this.frustration);
 
-    // Check comical frustration milestones (25%, 50%, 75%)
     const milestones = [25, 50, 75];
     for (const m of milestones) {
       if (this.frustration >= m && this.lastMilestone < m) {
@@ -1222,11 +1360,10 @@ export class GetEvieGame {
       }
     }
 
-    if (dramatic && this.frustration > 70) {
-      this.jesse.stompTimer = Math.max(this.jesse.stompTimer, 0.25);
+    if (dramatic && this.frustration > 70 && this.role === 'evie') {
+      this.jesse.stompTimer = Math.max(this.jesse.stompTimer, 0.35);
     }
 
-    // FULL MELTDOWN at 100%!
     if (this.frustration >= 100 && this.state === 'playing') {
       this.state = 'meltdown';
       this.meltdownDelay = 1.45;
@@ -1247,10 +1384,9 @@ export class GetEvieGame {
     if (e.wipeImmunity > 0 || e.wipedTimer > 0) return;
 
     const d = dist(e.x, e.y, j.x, j.y);
-    const catchDist = j.lungeTimer > 0 ? 48 : 34;
+    const catchDist = j.lungeTimer > 0 ? (this.role === 'evie' ? 40 : 50) : 34;
 
     if (d < catchDist && (j.lungeTimer > 0 || this.role === 'jesse')) {
-      // Only let passive contact wipe if lunging OR playing as Jesse with direct tag
       if (j.lungeTimer <= 0 && d > 33) return;
       if (j.lungeTimer > 0 && j.lungeHitDone) return;
       j.lungeHitDone = true;
@@ -1258,23 +1394,21 @@ export class GetEvieGame {
       this.stats.towelWipes += 1;
       const mudCleaned = Math.min(e.mudLevel, 0.36);
       e.mudLevel = Math.max(0.02, e.mudLevel - 0.36);
-      // Jesse's towel picks up a tiny bit of the mud he wipes off!
       j.mudLevel = clamp(j.mudLevel + mudCleaned * 0.25, 0, 1);
 
-      const relief = 7.5 + mudCleaned * 18;
+      const relief = this.role === 'evie' ? 5.5 + mudCleaned * 12 : 8.0 + mudCleaned * 18;
       this.frustration = clamp(this.frustration - relief, 0, 100);
 
-      e.wipedTimer = this.role === 'evie' ? 0.38 : 0.85;
-      e.wipeImmunity = 2.2;
+      e.wipedTimer = this.role === 'evie' ? 0.3 : 0.85;
+      e.wipeImmunity = 2.6;
       if (this.role === 'evie') {
-        // AI Jesse briefly pauses waving the towel so Evie can dart cleanly away
-        j.stompTimer = Math.max(j.stompTimer, 0.55);
+        j.stompTimer = Math.max(j.stompTimer, 0.75);
       }
-      // Playful spring-away hop so Evie immediately opens up distance
+
       const dx = e.x - j.x;
       const dy = e.y - j.y;
       const l = Math.hypot(dx, dy) || 1;
-      const hopSpeed = this.role === 'evie' ? 310 : 210;
+      const hopSpeed = this.role === 'evie' ? 350 : 210;
       e.vx = (dx / l) * hopSpeed;
       e.vy = (dy / l) * hopSpeed;
 
@@ -1304,16 +1438,18 @@ export class GetEvieGame {
         tr.y = tr.startY + (tr.targetY - tr.startY) * prog;
       } else {
         tr.life -= dt;
-        // Evie munches treat on contact!
         if (dist(this.evie.x, this.evie.y, tr.x, tr.y) < 28) {
           tr.eaten = true;
-          this.evie.wipedTimer = Math.max(this.evie.wipedTimer, this.role === 'jesse' ? 1.15 : 0.45);
+          // When human plays Evie, eating a treat gives a fun little zoomie burst instead of stunning you!
+          if (this.role === 'jesse') {
+            this.evie.wipedTimer = Math.max(this.evie.wipedTimer, 1.2);
+            this.score += 90;
+          } else {
+            this.evie.tunnelBoostTimer = Math.max(this.evie.tunnelBoostTimer, 0.45);
+          }
           this.sfx.bark();
           this._spawnBurst(tr.x, tr.y, '#ffe082', 12, 95);
-          this._addFloatingText(tr.x, tr.y - 20, 'CRUNCH! 🦴', '#ffcb47');
-          if (this.role === 'jesse') {
-            this.score += 90;
-          }
+          this._addFloatingText(tr.x, tr.y - 20, 'YUM! 🦴', '#ffcb47');
           this.treats.splice(i, 1);
           continue;
         }
@@ -1326,19 +1462,19 @@ export class GetEvieGame {
 
   _updatePickups(dt) {
     this.pickupSpawnTimer -= dt;
-    if (this.pickupSpawnTimer <= 0 && this.pickups.length < 1) {
-      this.pickupSpawnTimer = 12 + Math.random() * 5;
-      const isSquirrel = Math.random() < 0.48;
+    if (this.pickupSpawnTimer <= 0 && this.pickups.length < 2) {
+      this.pickupSpawnTimer = 10 + Math.random() * 4;
+      const isSquirrel = Math.random() < 0.5;
       if (isSquirrel) {
         const fromLeft = Math.random() < 0.5;
-        const y = PLAY_BOUNDS.top + 80 + Math.random() * (PLAY_BOUNDS.bottom - PLAY_BOUNDS.top - 160);
+        const y = PLAY_BOUNDS.top + 120 + Math.random() * (PLAY_BOUNDS.bottom - PLAY_BOUNDS.top - 240);
         this.pickups.push({
           type: 'squirrel',
-          x: fromLeft ? PLAY_BOUNDS.left + 8 : PLAY_BOUNDS.right - 8,
+          x: fromLeft ? PLAY_BOUNDS.left + 12 : PLAY_BOUNDS.right - 12,
           y,
-          vx: fromLeft ? 76 : -76,
+          vx: fromLeft ? 88 : -88,
           vy: (Math.random() - 0.5) * 32,
-          life: 8.5,
+          life: 11,
         });
         this.callbacks.onBanner?.('🐿️ SQUIRREL!! Evie Zoomie Alert!');
       } else {
@@ -1349,7 +1485,7 @@ export class GetEvieGame {
           y: spot.y,
           vx: 0,
           vy: 0,
-          life: 10,
+          life: 12,
         });
         this.callbacks.onBanner?.('🎾 Tennis Ball! Grab for Speed Boost!');
       }
@@ -1368,9 +1504,8 @@ export class GetEvieGame {
         }
       }
 
-      // Evie grabs pickup -> TURBO ZOOMIES!
-      if (dist(this.evie.x, this.evie.y, pk.x, pk.y) < 30) {
-        this.evie.turboTimer = 4.2;
+      if (dist(this.evie.x, this.evie.y, pk.x, pk.y) < 32) {
+        this.evie.turboTimer = 4.5;
         this.sfx.powerup();
         this.sfx.bark();
         this._spawnBurst(pk.x, pk.y, '#ffdf5e', 16, 130);
@@ -1381,8 +1516,7 @@ export class GetEvieGame {
         continue;
       }
 
-      // Jesse grabs Tennis Ball -> Dad Sprint Boost!
-      if (pk.type === 'ball' && dist(this.jesse.x, this.jesse.y, pk.x, pk.y) < 30) {
+      if (pk.type === 'ball' && dist(this.jesse.x, this.jesse.y, pk.x, pk.y) < 32) {
         this.jesse.boostTimer = 3.8;
         this.sfx.powerup();
         this._spawnBurst(pk.x, pk.y, '#c8f03e', 14, 110);
@@ -1401,13 +1535,14 @@ export class GetEvieGame {
   _updateRainClouds(dt) {
     this.cloudSpawnTimer -= dt;
     if (this.cloudSpawnTimer <= 0 && this.clouds.length < 1) {
-      this.cloudSpawnTimer = 11.5 + Math.random() * 4;
+      this.cloudSpawnTimer = 11 + Math.random() * 4;
       const fromLeft = Math.random() < 0.5;
-      const y = PLAY_BOUNDS.top + 60 + Math.random() * (PLAY_BOUNDS.bottom - PLAY_BOUNDS.top - 160);
+      const focusY = this.role === 'evie' ? this.evie.y : this.jesse.y;
+      const y = clamp(focusY + (Math.random() - 0.5) * 260, PLAY_BOUNDS.top + 80, PLAY_BOUNDS.bottom - 120);
       this.clouds.push({
         x: fromLeft ? -45 : WORLD_W + 45,
         y,
-        vx: fromLeft ? 58 : -58,
+        vx: fromLeft ? 74 : -74,
         droppedPuddle: false,
       });
       this.callbacks.onBanner?.('🌧️ Rain Cloud! Fresh Mud Puddles!');
@@ -1417,21 +1552,19 @@ export class GetEvieGame {
       const c = this.clouds[i];
       c.x += c.vx * dt;
 
-      // Refill any puddles the rain cloud passes over!
       for (const p of this.puddles) {
-        if (dist(c.x, c.y + 38, p.x, p.y) < p.radius + 45) {
-          p.juiciness = Math.min(1, p.juiciness + dt * 0.9);
+        if (dist(c.x, c.y + 38, p.x, p.y) < p.radius + 55) {
+          p.juiciness = Math.min(1, p.juiciness + dt * 0.95);
           p.cooldown = Math.min(p.cooldown, 0.25);
         }
       }
 
-      // Drop a fresh puddle near the middle of its pass!
-      if (!c.droppedPuddle && c.x > 110 && c.x < WORLD_W - 110) {
+      if (!c.droppedPuddle && c.x > 160 && c.x < WORLD_W - 160) {
         c.droppedPuddle = true;
-        if (this.puddles.length < 10) {
-          const wantGiant = this.timeLeft < 36 && this.puddles.filter((p) => p.tier === 'giant').length < 2;
+        if (this.puddles.length < 15) {
+          const wantGiant = this.timeLeft < 38 && this.puddles.filter((p) => p.tier === 'giant').length < 3;
           const tier = wantGiant ? 'giant' : Math.random() < 0.55 ? 'medium' : 'small';
-          const spot = this._findClearSpot(tier === 'giant' ? 44 : 28);
+          const spot = this._findClearSpot(tier === 'giant' ? 46 : 30);
           this.puddles.push(createPuddle(this.nextPuddleId++, spot.x, spot.y, tier));
         }
       }
@@ -1484,34 +1617,32 @@ export class GetEvieGame {
   }
 
   _addBubble(owner, text, duration = 1.8) {
-    // Replace existing bubble from same speaker so speech stays crisp
     this.bubbles = this.bubbles.filter((b) => b.owner !== owner);
     this.bubbles.push({ owner, text, life: duration, maxLife: duration });
   }
 
   _addScreenSplat(count = 1) {
     for (let i = 0; i < count; i++) {
-      // Keep splats mostly around screen edges so gameplay stays clear!
       const edge = Math.floor(Math.random() * 4);
       let nx = Math.random();
       let ny = Math.random();
-      if (edge === 0) nx = 0.06 + Math.random() * 0.18;
-      else if (edge === 1) nx = 0.76 + Math.random() * 0.18;
-      else if (edge === 2) ny = 0.18 + Math.random() * 0.15;
-      else ny = 0.72 + Math.random() * 0.18;
+      if (edge === 0) nx = 0.06 + Math.random() * 0.16;
+      else if (edge === 1) nx = 0.78 + Math.random() * 0.16;
+      else if (edge === 2) ny = 0.18 + Math.random() * 0.14;
+      else ny = 0.72 + Math.random() * 0.16;
 
       this.screenSplats.push({
         nx,
         ny,
-        r: 14 + Math.random() * 16,
+        r: 14 + Math.random() * 14,
         drip: 0,
-        life: 3.6,
-        maxLife: 3.6,
+        life: 3.5,
+        maxLife: 3.5,
         seed: Math.random() * 10,
       });
     }
-    if (this.screenSplats.length > 7) {
-      this.screenSplats.splice(0, this.screenSplats.length - 7);
+    if (this.screenSplats.length > 6) {
+      this.screenSplats.splice(0, this.screenSplats.length - 6);
     }
   }
 
@@ -1520,8 +1651,8 @@ export class GetEvieGame {
       this.decals[i].life -= dt;
       if (this.decals[i].life <= 0) this.decals.splice(i, 1);
     }
-    if (this.decals.length > 90) {
-      this.decals.splice(0, this.decals.length - 90);
+    if (this.decals.length > 120) {
+      this.decals.splice(0, this.decals.length - 120);
     }
   }
 
@@ -1567,8 +1698,8 @@ export class GetEvieGame {
     this.joystick.active = false;
     this.joystick.dx = 0;
     this.joystick.dy = 0;
+    this.joystick.coastTimer = 0;
 
-    // Bonus scoring for Jesse surviving with low frustration, or Evie fast Meltdown!
     let finalScore = this.score;
     if (this.role === 'evie' && isMeltdown) {
       finalScore += Math.round(this.timeLeft * 35) + 500;
@@ -1602,31 +1733,34 @@ export class GetEvieGame {
     ctx.save();
     ctx.scale(this.dpr, this.dpr);
 
-    // Fill letterbox margins smoothly with matching meadow green
     ctx.fillStyle = '#4e9146';
     ctx.fillRect(0, 0, this.viewW, this.viewH);
 
-    // Apply world transform + subtle camera shake
     const sx = this.shakeAmp > 0.2 ? (Math.random() - 0.5) * this.shakeAmp : 0;
     const sy = this.shakeAmp > 0.2 ? (Math.random() - 0.5) * this.shakeAmp : 0;
 
+    // World space through smooth scrolling camera
     ctx.save();
     ctx.translate(this.offsetX + sx, this.offsetY + sy);
     ctx.scale(this.scale, this.scale);
+    ctx.translate(-this.camX, -this.camY);
 
-    // 1. Park ground, path & perimeter fence
-    drawParkGround(ctx, this.layout, this.time);
+    // 1. Park ground, footpaths & wooden fence
+    drawParkGround(ctx, this.layout);
 
-    // 2. Muddy pawprints & splash decals
+    // 2. Muddy pawprints & decals
     drawGroundDecals(ctx, this.decals);
 
     // 3. Mud puddles
     drawPuddles(ctx, this.puddles, this.time);
 
-    // 4. Pickups & tossed treats
+    // 4. Agility tunnel floors
+    drawTunnelFloor(ctx, this.layout.tunnels);
+
+    // 5. Pickups & tossed treats
     drawPickups(ctx, this.pickups, this.treats, this.time);
 
-    // 5. Depth-sorted actors & obstacles (Y-sorted so characters walk behind/in front cleanly!)
+    // 6. Depth-sorted actors & obstacles
     const drawList = [
       ...this.layout.obstacles.map((obs) => ({
         y: obs.y,
@@ -1644,7 +1778,10 @@ export class GetEvieGame {
     drawList.sort((a, b) => a.y - b.y);
     for (const item of drawList) item.draw();
 
-    // 6. Tree canopies (softly translucent if Evie or Jesse runs right under them)
+    // 7. Agility tunnel arched tops (drawn over Evie so she genuinely zooms INSIDE!)
+    drawTunnelArches(ctx, this.layout.tunnels, this.time);
+
+    // 8. Shady tree canopies
     for (const obs of this.layout.obstacles) {
       if (obs.type !== 'tree') continue;
       const nearActor =
@@ -1653,7 +1790,7 @@ export class GetEvieGame {
       drawTreeCanopy(ctx, obs, this.time, nearActor ? 0.52 : 0.96);
     }
 
-    // 7. Mud splash & sparkle particles
+    // 9. Particles
     for (const p of this.particles) {
       const alpha = clamp(p.life / p.maxLife, 0, 1);
       ctx.save();
@@ -1668,10 +1805,10 @@ export class GetEvieGame {
       ctx.restore();
     }
 
-    // 8. Drifting Rain Clouds overhead
+    // 10. Drifting Rain Clouds
     drawRainClouds(ctx, this.clouds, this.time);
 
-    // 9. Floating score & status callouts
+    // 11. Floating score & status text
     for (const f of this.floatingTexts) {
       const alpha = clamp(f.life / f.maxLife, 0, 1);
       ctx.save();
@@ -1686,18 +1823,87 @@ export class GetEvieGame {
       ctx.restore();
     }
 
-    // 10. Comic speech bubbles!
+    // 12. Comic speech bubbles
     this._drawBubbles(ctx);
 
-    ctx.restore(); // end world space
+    ctx.restore(); // end world camera space
 
-    // 11. Screen-space Mud Lens Splatters
+    // 13. Off-screen rival tracker badge (shows how far behind Jesse is or where Evie bolted!)
+    if (this.state === 'playing') {
+      this._drawOffscreenIndicator(ctx);
+    }
+
+    // 14. Screen-space Mud Lens Splatters
     this._drawScreenSplats(ctx);
 
-    // 12. Floating Virtual Joystick overlay (screen space)
+    // 15. Floating Virtual Joystick overlay
     if (this.joystick.active && this.state === 'playing') {
       this._drawJoystick(ctx);
     }
+
+    ctx.restore();
+  }
+
+  _drawOffscreenIndicator(ctx) {
+    const rival = this.role === 'evie' ? this.jesse : this.evie;
+    const player = this.role === 'evie' ? this.evie : this.jesse;
+
+    const screenX = this.offsetX + (rival.x - this.camX) * this.scale;
+    const screenY = this.offsetY + (rival.y - this.camY) * this.scale;
+
+    const padLeft = 28;
+    const padRight = this.viewW - 28;
+    const padTop = 104;
+    const padBottom = this.viewH - 112;
+
+    // Only show when rival is off-screen (or hidden behind HUD/buttons)
+    if (screenX >= padLeft && screenX <= padRight && screenY >= padTop && screenY <= padBottom) {
+      return;
+    }
+
+    const cx = this.viewW * 0.5;
+    const cy = this.viewH * 0.5;
+    const angle = Math.atan2(screenY - cy, screenX - cx);
+
+    const bx = clamp(screenX, padLeft, padRight);
+    const by = clamp(screenY, padTop, padBottom);
+    const feet = Math.max(5, Math.round(dist(player.x, player.y, rival.x, rival.y) / 10));
+
+    ctx.save();
+    ctx.translate(bx, by);
+
+    // Directional arrow pointer on outer rim
+    ctx.save();
+    ctx.rotate(angle);
+    ctx.fillStyle = this.role === 'evie' ? '#b82832' : '#2b1d16';
+    ctx.strokeStyle = '#fff9ee';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(26, 0);
+    ctx.lineTo(15, -7);
+    ctx.lineTo(15, 7);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+
+    // Circular badge
+    ctx.fillStyle = this.role === 'evie' ? (this.frustration > 65 ? '#ff9d8f' : '#fff9ee') : '#e5f5e0';
+    ctx.strokeStyle = '#2b1d16';
+    ctx.lineWidth = 2.6;
+    ctx.beginPath();
+    ctx.arc(0, 0, 19, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.font = '700 14px Fredoka, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(this.role === 'evie' ? '🧢' : '🐾', 0, -4);
+
+    ctx.font = '800 9px Nunito, sans-serif';
+    ctx.fillStyle = '#2b1d16';
+    ctx.fillText(`${feet}ft`, 0, 10);
 
     ctx.restore();
   }
@@ -1714,10 +1920,9 @@ export class GetEvieGame {
       const bw = textW + padX * 2;
       const bh = 25;
 
-      const bx = clamp(actor.x, 12 + bw * 0.5, WORLD_W - 12 - bw * 0.5);
-      const by = clamp(actor.y - (b.owner === 'jesse' ? 54 : 42), 108, WORLD_H - 40);
+      const bx = clamp(actor.x, this.camX + 12 + bw * 0.5, this.camX + VIEW_W - 12 - bw * 0.5);
+      const by = clamp(actor.y - (b.owner === 'jesse' ? 54 : 42), this.camY + 96, this.camY + VIEW_H - 96);
 
-      // Bubble body
       ctx.fillStyle = b.owner === 'jesse' ? '#fff9ee' : '#fff0b8';
       ctx.strokeStyle = '#2b1d16';
       ctx.lineWidth = 2.4;
@@ -1726,7 +1931,6 @@ export class GetEvieGame {
       ctx.fill();
       ctx.stroke();
 
-      // Tail
       const tx = clamp(actor.x, bx - bw * 0.35, bx + bw * 0.35);
       ctx.beginPath();
       ctx.moveTo(tx - 5, by + bh * 0.5 - 1);
@@ -1736,11 +1940,9 @@ export class GetEvieGame {
       ctx.fill();
       ctx.stroke();
 
-      // Cover tail seam
       ctx.fillStyle = b.owner === 'jesse' ? '#fff9ee' : '#fff0b8';
       ctx.fillRect(tx - 4.5, by + bh * 0.5 - 3, 9, 3.2);
 
-      // Text
       ctx.fillStyle = b.owner === 'jesse' && this.frustration > 60 ? '#a81c24' : '#2b1d16';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
@@ -1758,7 +1960,6 @@ export class GetEvieGame {
       ctx.globalAlpha = alpha;
       ctx.translate(x, y);
 
-      // Organic lumpy mud blob composed of smooth overlapping circles + outer ink
       const lobes = [
         [0, 0, s.r * 0.88],
         [-s.r * 0.48, -s.r * 0.25, s.r * 0.45],
@@ -1767,27 +1968,23 @@ export class GetEvieGame {
         [-s.r * 0.32, s.r * 0.4, s.r * 0.36],
       ];
 
-      // Satellite flying mud droplets around splat
       const drops = [
         [Math.cos(s.seed) * s.r * 1.25, Math.sin(s.seed) * s.r * 1.15, s.r * 0.24],
         [Math.cos(s.seed + 2.1) * s.r * 1.35, Math.sin(s.seed + 2.1) * s.r * 1.2, s.r * 0.19],
         [Math.cos(s.seed + 4.3) * s.r * 1.18, Math.sin(s.seed + 4.3) * s.r * 1.3, s.r * 0.22],
       ];
 
-      // Dark mud outline silhouette
       ctx.fillStyle = '#331a0a';
       for (const [lx, ly, lr] of lobes) {
         ctx.beginPath();
         ctx.arc(lx, ly, lr + 2.2, 0, Math.PI * 2);
         ctx.fill();
       }
-      // Smooth gravity drip outline
       const dripLen = 10 + s.drip * 0.85;
       ctx.beginPath();
       ctx.roundRect(-5, s.r * 0.35, 10, dripLen + 2, 5);
       ctx.fill();
 
-      // Main chocolate mud fill
       ctx.fillStyle = '#63391c';
       for (const [lx, ly, lr] of lobes) {
         ctx.beginPath();
@@ -1798,7 +1995,6 @@ export class GetEvieGame {
       ctx.roundRect(-3.2, s.r * 0.35, 6.4, dripLen, 3.2);
       ctx.fill();
 
-      // Satellite drops
       ctx.strokeStyle = '#331a0a';
       ctx.lineWidth = 1.6;
       for (const [dx, dy, dr] of drops) {
@@ -1808,7 +2004,6 @@ export class GetEvieGame {
         ctx.stroke();
       }
 
-      // Glossy wet mud sheen
       ctx.fillStyle = 'rgba(232, 190, 146, 0.45)';
       ctx.beginPath();
       ctx.ellipse(-s.r * 0.24, -s.r * 0.28, s.r * 0.3, s.r * 0.15, -0.45, 0, Math.PI * 2);
@@ -1821,7 +2016,6 @@ export class GetEvieGame {
   _drawJoystick(ctx) {
     const j = this.joystick;
     ctx.save();
-    // Outer ring
     ctx.fillStyle = 'rgba(255, 249, 238, 0.2)';
     ctx.strokeStyle = 'rgba(43, 29, 22, 0.45)';
     ctx.lineWidth = 3;
@@ -1830,7 +2024,6 @@ export class GetEvieGame {
     ctx.fill();
     ctx.stroke();
 
-    // Inner thumb nub
     ctx.fillStyle = 'rgba(255, 249, 238, 0.78)';
     ctx.strokeStyle = '#2b1d16';
     ctx.lineWidth = 2.8;

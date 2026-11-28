@@ -1,5 +1,5 @@
 import { SoundFX } from './audio.js';
-import { GetEvieGame, getFrustrationStage } from './game.js?v=3';
+import { GetEvieGame, getFrustrationStage } from './game.js?v=4';
 import { drawJessePortrait, drawEviePreview, drawJessePreview } from './characters.js';
 
 const $ = (id) => document.getElementById(id);
